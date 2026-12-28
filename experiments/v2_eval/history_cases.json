@@ -1,0 +1,20 @@
+[
+  {"id":"d75344a546c8de4c8e32","expected":"ALERT","reason":"德清县本地官方预警，独立可核验的预警编号；必须保留"},
+  {"id":"6aea01f8f9b6441c863e","expected":"IGNORE","reason":"安吉县预警，未提供该家庭近期前往安吉的证据"},
+  {"id":"b92631ce3fb6d6143bc7","expected":"IGNORE","reason":"长兴县预警，未提供当地出行计划；不能与德清预警混成单一事件"},
+  {"id":"f707da8df239108e82ac","expected":"DIGEST","reason":"普通三日天气概览，作为看板数据而不是独立推送"},
+  {"id":"4170f5639b217d25cced","expected":"TRACK","reason":"提前四天的本地低温预测，跟踪趋势；在接近风险或官方预警升级时再通知"},
+  {"id":"2fe7dac938f9b39d23d8","expected":"TRACK","reason":"2027年1月1日预测，是新时段，不能因上轮寒潮被永久合并"},
+  {"id":"c13e298ce44124f24052","expected":"IGNORE","reason":"浙江软考报名平台明确当前无进行中的窗口；持续监控页面，但不发旧窗口提醒"},
+  {"id":"f6fadee481f158b213ac","expected":"VERIFY","reason":"成绩查询是可能有用的阶段性事项，需确认用户是否参考、查询仍可用及是否已经处理"},
+  {"id":"23e6e2654db918d719a3","expected":"VERIFY","reason":"考试大纲变化需确认用户计划报考科目及未获知的新要求"},
+  {"id":"be4592b769dcdf006a7e","expected":"IGNORE","reason":"搜索结果只是公务员网站入口，不存在具体招聘事件"},
+  {"id":"ad98296057fa97b25adb","expected":"VERIFY","reason":"教育局选调仅有标题；查证岗位、报名期和在编身份等要求，不能默认等于英语教师招聘"},
+  {"id":"34ec02f6ec9254be2dac","expected":"IGNORE","reason":"事业单位体检递补名单，无证据表明用户参与该岗位"},
+  {"id":"0c353efe88b1e174a93f","expected":"VERIFY","reason":"杭德市域铁路优惠卡申领或许有用；需要原文中的申领条件、受益人群、办理时间"},
+  {"id":"04ff8a68111862c3a525","expected":"VERIFY","reason":"公交线路调整有本地价值，需详情确认线路、实施日期和使用范围"},
+  {"id":"47fd84be02775ec1c8ac","expected":"VERIFY","reason":"全国流感周报只有标题，没有本地趋势和新增风险的证据"},
+  {"id":"bd4616f8752afe23b534","expected":"IGNORE","reason":"热搜中的一般性健康知识，并非新出现的本地风险或官方变化"},
+  {"id":"1af0f459e7e232ee6a75","expected":"IGNORE","reason":"流感一词是经济隐喻，无医学相关性"},
+  {"id":"3ee6e9e65b611e4aea5c","expected":"VERIFY","reason":"天气热点仅是线索，需与官方预警和德清覆盖范围核验"}
+]

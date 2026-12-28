@@ -37,7 +37,17 @@ DEFAULT_SEARCH_QUERIES = [
     "浙江 英语教师 招聘",
 ]
 
+FAMILY_OPPORTUNITY_QUERIES = [
+    "德清 杭德市域铁路 地铁 试乘 预约",
+    "德清 湖州 节假日 亲子 活动 报名",
+    "德清 博物馆 科技馆 免费开放 预约",
+    "德清 本地 文旅 公园 活动 预约",
+    "德清 体验 券 申领 限量",
+    "德清 文化馆 公益活动 亲子 老人",
+]
+
 DEFAULT_CONFIG = {
+    "policy": {"enabled": True, "family_opportunity_queries": FAMILY_OPPORTUNITY_QUERIES},
     "api_key": "",
     "llm": {
         "base_url": "http://127.0.0.1:8080/v1",
@@ -98,8 +108,8 @@ DEFAULT_CONFIG = {
         "chinacdc": {"enabled": True, "interval": 3600, "title": "中国疾控中心健康提示"},
         "dqnews": {"enabled": True, "interval": 3600, "title": "德清新闻网"},
         "bing_search": {"enabled": True, "interval": 1800, "title": "Bing 网页搜索线索"},
-        "weibo_hot": {"enabled": True, "interval": 1800, "title": "微博热搜（大众热点）"},
-        "hot_boards": {"enabled": True, "interval": 1800, "title": "大众热榜（百度/头条/抖音）"},
+        "weibo_hot": {"enabled": False, "interval": 1800, "title": "微博热搜（大众热点）"},
+        "hot_boards": {"enabled": False, "interval": 1800, "title": "大众热榜（百度/头条/抖音）"},
         "hzhr": {"enabled": True, "interval": 1800, "title": "湖州人才网招聘公告"},
         "wjw_hz": {"enabled": True, "interval": 3600, "title": "湖州市卫健委（疫苗/门诊/健康）"},
     },
@@ -150,6 +160,11 @@ def _normalize(cfg):
     # 兼容列表被整体替换为空的情况
     if not cfg.get("search_queries"):
         cfg["search_queries"] = list(DEFAULT_SEARCH_QUERIES)
+    if not isinstance(cfg.get("policy"),dict):
+        cfg["policy"] = copy.deepcopy(DEFAULT_CONFIG["policy"])
+    cfg["policy"]["enabled"] = bool(cfg["policy"].get("enabled", True))
+    if not isinstance(cfg["policy"].get("family_opportunity_queries"),list):
+        cfg["policy"]["family_opportunity_queries"] = list(FAMILY_OPPORTUNITY_QUERIES)
     llm = cfg["llm"]
     try:
         llm["timeout"] = max(10, min(600, int(llm.get("timeout", 120))))

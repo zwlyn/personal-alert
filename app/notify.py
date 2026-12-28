@@ -29,7 +29,8 @@ def _pythonw():
 def format_alert(alert):
     """把 alert 转成通知标题与正文。"""
     level = int(alert.get("level") or 0)
-    title = "%s（%d分）" % ((alert.get("title") or "").strip(), level)
+    label = {"ALERT":"重要提醒","NOTICE":"家庭/个人机会"}.get(alert.get("decision"))
+    title = ("【%s】%s" % (label,(alert.get("title") or "").strip())) if label else "%s（%d分）" % ((alert.get("title") or "").strip(), level)
     parts = []
     if alert.get("why"):
         parts.append(str(alert["why"]))

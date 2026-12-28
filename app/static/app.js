@@ -159,8 +159,9 @@
 
     const head = mk("div", "card-head");
     const box = mk("div", "level-box");
-    box.appendChild(mk("b", "", level));
-    box.appendChild(mk("span", "", "分"));
+    const decisionLabel = {ALERT:"预警",NOTICE:"机会",TRACK:"跟踪",DIGEST:"简报",VERIFY:"核实",IGNORE:"归档"};
+    box.appendChild(mk("b", "", decisionLabel[a.decision] || level));
+    box.appendChild(mk("span", "", a.decision ? "情报" : "分"));
     head.appendChild(box);
 
     const wrap = mk("div", "card-title-wrap");
@@ -172,7 +173,7 @@
       chips.appendChild(mk("span", "chip " + uc, a.urgency));
     }
     if (a.event_date) chips.appendChild(mk("span", "chip", "日期 " + a.event_date));
-    if (a.duplicate_of) chips.appendChild(mk("span", "chip", "同类重复（与 #" + a.duplicate_of + " 合并）"));
+    if (a.duplicate_of) chips.appendChild(mk("span", "chip", "同一事件重复（与 #" + a.duplicate_of + " 合并）"));
     if (a.read) chips.appendChild(mk("span", "chip read-chip", "已读"));
     wrap.appendChild(chips);
     const meta = mk("div", "card-meta");
@@ -192,6 +193,7 @@
       }
     }
 
+    if (a.evidence) card.appendChild(mk("p", "card-why", "原文依据：" + a.evidence));
     const acts = Array.isArray(a.actions) ? a.actions : [];
     if (acts.length) {
       const ol = mk("ol", "card-actions");

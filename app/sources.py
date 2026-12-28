@@ -8,7 +8,7 @@ import xml.etree.ElementTree as ET
 from datetime import date, datetime, timedelta
 from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlparse, urlunparse
 
-from . import http_client as http, rules
+from . import http_client as http, rules, policy
 
 
 class SourceError(Exception):
@@ -726,6 +726,8 @@ def _jcms_source(source, title_prefix, base, web_id, tpl, page_id, tag_id, inclu
     return items
 
 
+FAMILY_OPPORTUNITY_KW = ("试乘","抢票","预约","亲子","免费开放","体验活动","开放日","市域铁路","地铁","文化馆","博物馆","科技馆","文旅活动","节假日活动","预约参观","免费参观","公益活动")
+
 DEQING_KW = ("招聘", "招考", "选调", "事业", "教师", "考试", "报名", "教育", "学校", "幼儿园",
              "停课", "预警", "应急", "天气", "暴雨", "台风", "寒潮", "高温", "停水", "停电", "停气",
              "燃气", "交通", "管制", "医保", "社保", "医疗", "疫苗", "流感", "疫情", "疾控", "卫生",
@@ -738,7 +740,7 @@ def fetch_deqing_gov(cfg, db):
     items = _jcms_source(
         "deqing_gov", "", "https://www.deqing.gov.cn", "3649",
         "EbfPOAXzHq1Z7NlMsPxSV", "1229212609", "ajax", None, rules.CAT_LOCAL, 22,
-        max_age_days=_max_age_days(cfg), exclude_kw=EXCLUDE_COMMON_KW,
+        max_age_days=_max_age_days(cfg), exclude_kw=tuple(k for k in EXCLUDE_COMMON_KW if k not in ("活动","展览","演出","举办","旅游","景点","讲座","比赛","赛事","体育","电影","沙龙")) if policy.enabled(cfg) else EXCLUDE_COMMON_KW,
     )
     # 标题命中“教师招聘/英语教师/软考”时改类别
     for it in items:
@@ -858,7 +860,7 @@ def fetch_chinacdc(cfg, db):
 # ---------------------------------------------------------------------------
 # 8. 湖州市政府门户、德清新闻网（本地）
 # ---------------------------------------------------------------------------
-LOCAL_KW = ("招聘", "选聘", "选调", "招考", "招录", "事业单位", "教师", "教招", "考试", "报名",
+LOCAL_KW = ("预约参观", "免费参观", "公益活动", "试乘", "抢票", "预约", "亲子", "免费开放", "体验活动", "开放日", "市域铁路", "地铁", "文化馆", "博物馆", "科技馆", "文旅活动", "节假日活动", "招聘", "选聘", "选调", "招考", "招录", "事业单位", "教师", "教招", "考试", "报名",
             "准考证", "成绩", "证书", "普通话", "教师资格", "软考", "预警", "应急", "天气", "暴雨",
             "强对流", "雷雨", "大风", "台风", "寒潮", "降温", "降雪", "结冰", "积雪", "霜冻", "积水",
             "内涝", "停水", "停电", "停气", "燃气", "抢修", "供水", "供电", "供气", "管网", "降压",
@@ -908,8 +910,10 @@ def _generic_local_source(source, page_url, include_kw, default_level=22, href_f
             continue
         if include_kw and not any(k in text for k in include_kw):
             continue
+        # Local family experiences may contain broad exclusion words.
         if exclude_kw and any(k in text for k in exclude_kw):
-            continue
+            if source not in ("huzhou_gov","dqnews") or not any(k in text for k in FAMILY_OPPORTUNITY_KW):
+                continue
         pub_date = _parse_date_any(href) or _parse_date_any(text)
         if pub_date is None and fetch_detail_date and budget > 0:
             budget -= 1
@@ -996,6 +1000,7 @@ _JOB_REGION_BAD = ("四川", "成都", "广东", "山东", "河南", "河北", "
                    "宁夏", "青海", "新疆", "西藏", "内蒙古", "海南", "重庆", "天津", "北京")
 # 搜索线索必须是“具体公告/事件”，纯官网首页、院校、地图、汇总页一律不要
 _BING_STRONG_KW = (
+    "试乘", "抢票", "预约", "亲子活动", "免费开放", "体验活动", "开放日", "市域铁路", "文旅活动", "节假日活动",
     "公告", "通知", "招聘", "岗位", "简章", "报名", "报名时间", "准考证", "成绩", "考试时间",
     "考试安排", "考试计划", "工作安排", "预警", "停水", "停电", "停气", "封道", "封路", "施工",
     "交通管制", "疫苗", "接种", "停诊", "门诊", "停课", "开学", "放假", "调课", "医保", "缴费",
@@ -1035,7 +1040,10 @@ def _bing_rss(query, timeout=15):
 
 
 def fetch_bing_search(cfg, db):
-    queries = cfg.get("search_queries") or []
+    queries = list(cfg.get("search_queries") or [])
+    if policy.enabled(cfg):
+        extra = (cfg.get("policy") or {}).get("family_opportunity_queries") or []
+        queries = list(dict.fromkeys(queries + [q for q in extra if isinstance(q,str) and q.strip()]))
     per = int((cfg.get("schedule") or {}).get("search_queries_per_loop", 4))
     if db:
         try:
@@ -1086,7 +1094,7 @@ def fetch_bing_search(cfg, db):
             if cat == rules.CAT_WEATHER and any(k in text for k in ("广东", "四川", "山东", "河南", "新疆", "黑龙江", "福建", "广西", "海南")) and not any(k in text for k in _JOB_REGION_OK):
                 continue
             items.append({
-                "id": make_id("bing_search", "q=%s|%s" % (q, link)) if "德清" not in q else make_id("bing_search", link),
+                "id": make_id("bing_search", link) if policy.enabled(cfg) else (make_id("bing_search", "q=%s|%s" % (q, link)) if "德清" not in q else make_id("bing_search", link)),
                 "source": "bing_search",
                 "category": cat,
                 "title": title[:200],

@@ -47,6 +47,8 @@ def _alert_public(a):
         "read": a.get("read"),
         "duplicate_of": a.get("duplicate_of") or 0,
         "analyzed_by": a.get("analyzed_by"),
+        "decision": a.get("decision",""),
+        "evidence": extra.get("evidence",""),
     }
 
 
@@ -258,8 +260,13 @@ def make_handler(ctx):
             only_actionable = flt == "actionable"
             exclude_dup = flt in ("important", "unread", "actionable")
             min_level = None
+            v2 = bool((cfg.get("policy") or {}).get("enabled"))
+            decisions = None
             if flt == "important":
-                min_level = threshold
+                if v2:
+                    decisions = ["ALERT","NOTICE"]
+                else:
+                    min_level = threshold
             elif flt == "actionable":
                 min_level = 40
             if q.get("min_level"):
@@ -270,7 +277,7 @@ def make_handler(ctx):
             category = q.get("category") or None
             alerts = ctx.db.list_alerts(
                 limit=limit, only_unread=only_unread, min_level=min_level, category=category,
-                exclude_duplicates=exclude_dup, only_actionable=only_actionable,
+                exclude_duplicates=exclude_dup, only_actionable=only_actionable, decisions=decisions,
             )
             return self._json({
                 "ok": True, "alerts": [_alert_public(a) for a in alerts],

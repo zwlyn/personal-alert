@@ -5,7 +5,7 @@ import threading
 import time
 from datetime import date, datetime, timedelta
 
-from . import llm, rules, sources
+from . import llm, rules, sources, policy, article
 from .db import now_str
 
 log = logging.getLogger("alert.scheduler")
@@ -79,7 +79,8 @@ class Scheduler(threading.Thread):
         except Exception:
             log.exception("reset_stuck_items 失败")
         try:
-            self.backfill_duplicates()
+            if not policy.enabled(self.cfg.plain()):
+                self.backfill_duplicates()
         except Exception:
             log.exception("语义去重回填失败")
         while not self.stop_event.is_set():
@@ -189,7 +190,7 @@ class Scheduler(threading.Thread):
             items = uniq
             new_count = 0
             for it in items:
-                if self.db.add_item(it):
+                if self.db.add_item(it, recheck_changed=policy.enabled(cfg) and name not in policy.STRUCTURED_SOURCES | policy.HOT_SOURCES | {"bing_search"}):
                     new_count += 1
                     payload = it.get("payload") or {}
                     for ev in payload.get("auto_events") or []:
@@ -218,6 +219,8 @@ class Scheduler(threading.Thread):
         d = dict(item)
         d["source_title"] = (((cfg.get("sources") or {}).get(d.get("source")) or {}).get("title")
                              or d.get("source") or "")
+        if policy.enabled(cfg) and d.get("source") not in policy.STRUCTURED_SOURCES | policy.HOT_SOURCES:
+            d["article_text"] = article.fetch_detail(d.get("url") or "")[:8000]
         return d
 
     def note_llm_ok(self):
@@ -278,9 +281,20 @@ class Scheduler(threading.Thread):
             daily_budget = max(0, int(llm_cfg.get("daily_budget", 120)))
         except Exception:
             daily_budget = 120
+        if policy.enabled(cfg) and configured and not self._analyze_paused(cfg):
+            for old in self.db.v2_verify_candidates():
+                if policy.trust_url(old.get("url")) and old.get("source") not in policy.HOT_SOURCES:
+                    self.db.requeue_v2_verify(old["id"])
         pending = self.db.pending_items(limit=500)
         if not pending:
             return
+        if policy.enabled(cfg):
+            direct = [it for it in pending if it.get("source") in policy.STRUCTURED_SOURCES]
+            for it in direct:
+                self._save_results([it],[policy.rule_result(it,rules.rule_analyze(dict(it)),cfg)],cfg)
+            pending = [it for it in pending if it.get("source") not in policy.STRUCTURED_SOURCES]
+            if not pending:
+                return
         if self._analyze_paused(cfg):
             log.info("夜间暂停判（%s-%s）：%d 条待分析保留，醒来后补跑",
                      (cfg.get("schedule") or {}).get("pause_analyze_start"),
@@ -310,7 +324,14 @@ class Scheduler(threading.Thread):
                 thr = 0
             else:
                 thr = self.PRESCREEN_SOURCE_MIN.get(src, prescreen)
+            if policy.enabled(cfg) and src in ("deqing_gov","huzhou_gov","dqnews","huzhou_hrss","hzhr","wjw_hz","chinacdc","ruankao"):
+                thr = 0
+            if policy.enabled(cfg) and src == "bing_search" and policy.trust_url(it.get("url")):
+                thr = 0
             force = bool(it.get("force_llm"))
+            if policy.enabled(cfg) and src in policy.HOT_SOURCES and not force:
+                skipped.append(it)
+                continue
             if configured and (force or int(it.get("rule_level") or 0) >= thr):
                 candidates.append(it)
             else:
@@ -345,6 +366,9 @@ class Scheduler(threading.Thread):
             if daily_budget > 0:
                 remaining_budget = daily_budget - used_today
                 if remaining_budget <= 0:
+                    if policy.enabled(cfg):
+                        log.info("V2 模型预算已用完，剩余候选保留待下次分析")
+                        break
                     rest = candidates[cursor:]
                     for it in rest:
                         fb = rules.rule_analyze(dict(it))
@@ -387,8 +411,15 @@ class Scheduler(threading.Thread):
                     self.note_llm_error(err)
                     log.warning("模型分析失败（连续 %d 次）：%s", self.llm_consecutive_fail, self.llm_last_error)
                     results = fallbacks
+                    if policy.enabled(cfg):
+                        retry = [(it,fb) for it,fb in zip(batch,fallbacks) if int(it.get("attempts") or 0)<2]
+                        retry_ids = {it["id"] for it,_ in retry}
+                        for it,_ in retry:
+                            self.db.mark_item(it["id"],"new",bump_attempt=True)
+                        batch,results = ([it for it in batch if it["id"] not in retry_ids],
+                                         [fb for it,fb in zip(batch,fallbacks) if it["id"] not in retry_ids])
                     dup_total += self._save_results(batch, results, cfg, recent=recent)
-                    processed += len(batch)
+                    processed += len(batch) + (len(retry_ids) if policy.enabled(cfg) else 0)
                     if self.llm_consecutive_fail >= 2:
                         log.warning("模型连续失败，暂停调用并等待 60 秒后重试；本轮剩余条目留待下轮")
                         break
@@ -400,6 +431,8 @@ class Scheduler(threading.Thread):
                              len(batch), time.time() - t0, used_today,
                              daily_budget if daily_budget > 0 else "不限")
             else:
+                if policy.enabled(cfg) and configured:
+                    break
                 results = fallbacks
             dup_total += self._save_results(batch, results, cfg, recent=recent)
             processed += len(batch)
@@ -451,6 +484,9 @@ class Scheduler(threading.Thread):
         dup_count = 0
         for item, res in zip(batch, results):
             try:
+                v2 = policy.enabled(cfg)
+                if v2 and not res.get("decision"):
+                    res = policy.rule_result(item,res,cfg)
                 payload = {}
                 try:
                     import json as _json
@@ -461,31 +497,38 @@ class Scheduler(threading.Thread):
                 category = res.get("category") or item.get("category") or rules.CAT_OTHER
                 level = int(res.get("level") or 0)
                 source = item.get("source", "")
-                # 语义去重：优先采用模型判断的 dup_of；模型没给或规则评分条目则用规则主题/标题相似度兜底
-                cand_recent = [r for r in recent if r.get("item_id") != item["id"]]
-                valid_ids = set()
-                for r in cand_recent:
-                    try:
-                        valid_ids.add(int(r.get("id")))
-                    except Exception:
-                        pass
-                dup_id = 0
-                try:
-                    cand = int(res.get("dup_of") or 0)
-                except Exception:
-                    cand = 0
-                if res.get("analyzed_by") == "llm" and cand > 0 and cand in valid_ids:
-                    dup_id = cand
-                if not dup_id:
-                    try:
-                        match = rules.find_duplicate(title, category, level, cand_recent, source)
-                    except Exception:
-                        match = None
-                    if match:
+                if v2:
+                    dup_id = 0
+                    for previous in self.db.event_representatives(res.get("event_key"),item["id"]):
+                        if policy.duplicate_candidate(res,previous):
+                            dup_id = previous["id"]
+                            break
+                else:
+                    # 语义去重：优先采用模型判断的 dup_of；模型没给或规则评分条目则用规则主题/标题相似度兜底
+                    cand_recent = [r for r in recent if r.get("item_id") != item["id"]]
+                    valid_ids = set()
+                    for r in cand_recent:
                         try:
-                            dup_id = int(match.get("id") or 0)
+                            valid_ids.add(int(r.get("id")))
                         except Exception:
-                            dup_id = 0
+                            pass
+                    dup_id = 0
+                    try:
+                        cand = int(res.get("dup_of") or 0)
+                    except Exception:
+                        cand = 0
+                    if res.get("analyzed_by") == "llm" and cand > 0 and cand in valid_ids:
+                        dup_id = cand
+                    if not dup_id:
+                        try:
+                            match = rules.find_duplicate(title, category, level, cand_recent, source)
+                        except Exception:
+                            match = None
+                        if match:
+                            try:
+                                dup_id = int(match.get("id") or 0)
+                            except Exception:
+                                dup_id = 0
                 alert = {
                     "item_id": item["id"],
                     "source": source,
@@ -497,11 +540,17 @@ class Scheduler(threading.Thread):
                     "actions": res.get("actions") or [],
                     "urgency": res.get("urgency", ""),
                     "deadline": res.get("deadline", ""),
-                    "event_date": payload.get("event_date", ""),
+                    "event_date": payload.get("event_date", "") or (res.get("event") or {}).get("start",""),
                     "analyzed_by": res.get("analyzed_by", "rule"),
                     "rule_level": int(item.get("rule_level") or 0),
                     "duplicate_of": dup_id,
+                    "decision": res.get("decision",""),
+                    "event_key": res.get("event_key",""),
+                    "event_revision": res.get("event_revision",""),
                     "extra": {
+                        "event": res.get("event") or {},
+                        "evidence": res.get("evidence",""),
+                        "source_version": res.get("source_version",""),
                         "source_title": (((cfg.get("sources") or {}).get(item.get("source")) or {}).get("title")
                                          or item.get("source") or ""),
                         "rule_reason": item.get("rule_reason", ""),
@@ -518,7 +567,7 @@ class Scheduler(threading.Thread):
                     })
                 # 软考/招聘信息中模型提取到的截止日期 → 自动加入日历
                 dl = (alert.get("deadline") or "").strip()
-                if dl and alert["category"] in (rules.CAT_EXAM, rules.CAT_JOB):
+                if dl and not dup_id and (not v2 or alert["decision"] in policy.PUSH | {"TRACK"}) and alert["category"] in (rules.CAT_EXAM, rules.CAT_JOB):
                     try:
                         d = date.fromisoformat(dl[:10])
                         today = date.today()
@@ -549,7 +598,8 @@ class Scheduler(threading.Thread):
         silent_min = int(th.get("silent_min_level", 85))
         now = datetime.now()
         silent = is_silent(now, cfg)
-        alerts = self.db.alerts_to_notify(threshold)
+        v2 = policy.enabled(cfg)
+        alerts = self.db.alerts_to_notify(threshold, v2=v2)
         if not alerts:
             return
         sent = 0
@@ -559,7 +609,7 @@ class Scheduler(threading.Thread):
                 continue  # 静默时段保留，等早间简报
             last = None
             try:
-                last = self.db.last_notified_for(a.get("source", ""), a.get("category", ""), hours=3)
+                last = None if v2 else self.db.last_notified_for(a.get("source", ""), a.get("category", ""), hours=3)
             except Exception:
                 last = None
             if last is not None and int(a.get("level") or 0) < int(last) + 10:
@@ -570,7 +620,9 @@ class Scheduler(threading.Thread):
             if sent >= max_popups:
                 continue  # 其余保留为未通知，下轮/早报继续处理
             try:
-                self.notifier.send_alert(a, cfg)
+                delivery = self.notifier.send_alert(a, cfg)
+                if v2 and (not isinstance(delivery,dict) or not any(isinstance(x,dict) and x.get("ok") for x in delivery.values())):
+                    continue
                 self.db.mark_alert_notified(a["id"])
                 sent += 1
                 log.info("已提醒 [%d分] %s", int(a.get("level") or 0), a.get("title", "")[:60])
@@ -644,7 +696,8 @@ class Scheduler(threading.Thread):
         th = cfg.get("thresholds") or {}
         threshold = int(th.get("notify", 60))
         since = (now - timedelta(hours=24)).strftime("%Y-%m-%d %H:%M:%S")
-        recent = self.db.recent_alerts_since(since, min_level=threshold)
+        v2 = policy.enabled(cfg)
+        recent = self.db.v2_brief_items() if v2 else self.db.recent_alerts_since(since, min_level=threshold)
         # 去重（按 item_id）
         seen = set()
         items = []
@@ -658,7 +711,8 @@ class Scheduler(threading.Thread):
         lines.append("")
         # 今日天气
         try:
-            weather = self.db.list_alerts(limit=20, category=rules.CAT_FORECAST)
+            weather = [self.db.latest_weather()] if v2 else self.db.list_alerts(limit=20, category=rules.CAT_FORECAST)
+            weather = [w for w in weather if w]
             if weather:
                 lines.append("■ 天气：" + weather[0]["title"])
                 lines.append("")
@@ -698,14 +752,14 @@ class Scheduler(threading.Thread):
                 lines.append("")
         except Exception:
             pass
-        pending = self.db.alerts_to_notify(threshold)
+        pending = self.db.alerts_to_notify(threshold, v2=v2)
         if pending:
             lines.append("（另有 %d 条未读提醒，请打开看板查看）" % len(pending))
         body = "\n".join(lines)
         title = "早安简报 %s：%d 条重要提醒" % (today, len(items))
 
         # 推送到各通知渠道
-        self.notifier.dispatch(title, body, level=55, ref="brief:" + today, cfg=cfg, source="daily_brief")
+        delivery = self.notifier.dispatch(title, body, level=55, ref="brief:" + today, cfg=cfg, source="daily_brief")
         # 写入看板（一条简报卡片）
         try:
             self.db.save_alert({
@@ -720,7 +774,10 @@ class Scheduler(threading.Thread):
         except Exception:
             log.exception("简报卡片写入失败")
         # 简报已涵盖所有待通知提醒，将其标记为已通知，避免随后重复弹窗
-        for a in pending:
+        covered = items if v2 else pending
+        if v2 and (not isinstance(delivery,dict) or not any(isinstance(x,dict) and x.get("ok") for x in delivery.values())):
+            covered = []
+        for a in covered:
             try:
                 self.db.mark_alert_notified(a["id"])
             except Exception:
@@ -761,7 +818,7 @@ class Scheduler(threading.Thread):
             min_level = int(ml) if ml is not None else threshold
         except Exception:
             min_level = threshold
-        alerts = self.db.alerts_for_email(min_level)
+        alerts = self.db.alerts_for_email(min_level, v2=policy.enabled(cfg))
         if not alerts:
             return  # 没有新的重点信息不发邮件
         try:

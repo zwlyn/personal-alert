@@ -118,12 +118,12 @@
       "title": "Bing 网页搜索线索"
     },
     "weibo_hot": {
-      "enabled": true,
+      "enabled": false,
       "interval": 1800,
       "title": "微博热搜（大众热点）"
     },
     "hot_boards": {
-      "enabled": true,
+      "enabled": false,
       "interval": 1800,
       "title": "大众热榜（百度/头条/抖音）"
     },
@@ -183,5 +183,16 @@
     "host": "127.0.0.1",
     "port": 8765,
     "open_browser": true
+  },
+  "policy": {
+    "enabled": true,
+    "family_opportunity_queries": [
+      "德清 杭德市域铁路 地铁 试乘 预约",
+      "德清 湖州 节假日 亲子 活动 报名",
+      "德清 博物馆 科技馆 免费开放 预约",
+      "德清 本地 文旅 公园 活动 预约",
+      "德清 体验 券 申领 限量",
+      "德清 文化馆 公益活动 亲子 老人"
+    ]
   }
 }

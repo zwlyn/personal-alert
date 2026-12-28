@@ -132,6 +132,10 @@ class DB:
                     self._conn.execute("ALTER TABLE alerts ADD COLUMN email_sent INTEGER DEFAULT 0")
                 if "duplicate_of" not in cols:
                     self._conn.execute("ALTER TABLE alerts ADD COLUMN duplicate_of INTEGER DEFAULT 0")
+                for col in ("decision", "event_key", "event_revision"):
+                    if col not in cols:
+                        self._conn.execute("ALTER TABLE alerts ADD COLUMN "+col+" TEXT DEFAULT ''")
+                self._conn.execute("CREATE INDEX IF NOT EXISTS idx_alerts_event_key ON alerts(event_key)")
                 icols = [r[1] for r in self._conn.execute("PRAGMA table_info(items)").fetchall()]
                 if "force_llm" not in icols:
                     self._conn.execute("ALTER TABLE items ADD COLUMN force_llm INTEGER DEFAULT 0")
@@ -187,7 +191,7 @@ class DB:
             return cur
 
     # ---------- items ----------
-    def add_item(self, item):
+    def add_item(self, item, recheck_changed=False):
         """插入新条目；已存在返回 False。"""
         with self._lock:
             cur = self._conn.execute(
@@ -205,8 +209,27 @@ class DB:
                     "new",
                 ),
             )
+            inserted = cur.rowcount > 0
+            if not inserted and recheck_changed:
+                # Re-check a known article only when its listing content actually changes.
+                cur = self._conn.execute(
+                    "UPDATE items SET title=?,summary=?,published=?,status='new',attempts=0,force_llm=1 "
+                    "WHERE id=? AND (title!=? OR summary!=?)",
+                    (item.get("title","")[:500],(item.get("summary") or "")[:4000],item.get("published",""),
+                     item["id"],item.get("title","")[:500],(item.get("summary") or "")[:4000]))
+                inserted = cur.rowcount > 0
             self._conn.commit()
-            return cur.rowcount > 0
+            return inserted
+
+    def v2_verify_candidates(self):
+        return self._q("SELECT i.id,i.url,i.source FROM items i JOIN alerts a ON a.item_id=i.id "
+                       "WHERE i.status='analyzed' AND a.decision='VERIFY' AND i.attempts<3 "
+                       "AND i.fetched_at<=datetime('now','localtime','-6 hours') "
+                       "AND a.created_at>=datetime('now','localtime','-7 days') ORDER BY i.fetched_at LIMIT 30")
+
+    def requeue_v2_verify(self,item_id):
+        self._x("UPDATE items SET status='new',force_llm=1,attempts=attempts+1,fetched_at=? WHERE id=? AND status='analyzed'",
+                (now_str(),item_id))
 
     def pending_items(self, limit=20):
         return self._q(
@@ -238,15 +261,32 @@ class DB:
         标记为同类重复（duplicate_of>0）的提醒直接视为已读/已通知/已发邮件，不重复打扰。"""
         dup = int(alert.get("duplicate_of") or 0)
         notified = 1 if dup else 0
-        read = 1 if dup else 0
+        read = 1 if dup or alert.get("decision") in ("VERIFY","IGNORE") else 0
         email_sent = 1 if dup else 0
-        exists = self._q("SELECT id FROM alerts WHERE item_id=?", (alert["item_id"],))
+        exists = self._q("SELECT * FROM alerts WHERE item_id=?", (alert["item_id"],))
         if exists:
-            aid = exists[0]["id"]
+            old = exists[0]
+            aid = old["id"]
+            if alert.get("decision") and not dup:
+                # Reanalysis is not another event. Only a changed, verified revision can
+                # reset delivery; migrating legacy records must never replay old notifications.
+                try:
+                    old_source = json.loads(old.get("extra") or "{}").get("source_version")
+                except (ValueError,AttributeError):
+                    old_source = None
+                new_source = (alert.get("extra") or {}).get("source_version")
+                changed = bool(old_source and new_source and old_source != new_source and
+                               old.get("event_revision") and alert.get("event_revision") and
+                               old.get("event_revision") != alert.get("event_revision") and
+                               alert.get("decision") in ("ALERT","NOTICE"))
+                # On a genuine promotion from non-notifying state, allow the first notification.
+                promoted = old.get("decision") in ("TRACK","VERIFY","IGNORE","DIGEST") and alert.get("decision") in ("ALERT","NOTICE")
+                if not changed and not promoted:
+                    notified, read, email_sent = old["notified"], old["read"], old["email_sent"]
             self._x(
                 """UPDATE alerts SET source=?, category=?, title=?, url=?, level=?, why=?, actions=?,
                    urgency=?, deadline=?, event_date=?, notified=?, read=?, email_sent=?, duplicate_of=?,
-                   analyzed_by=?, rule_level=?, extra=?
+                   analyzed_by=?, rule_level=?, extra=?, decision=?, event_key=?, event_revision=?
                    WHERE id=?""",
                 (
                     alert.get("source", ""), alert.get("category", ""),
@@ -258,6 +298,7 @@ class DB:
                     alert.get("analyzed_by", "rule"),
                     int(alert.get("rule_level") or 0),
                     json.dumps(alert.get("extra") or {}, ensure_ascii=False),
+                    alert.get("decision",""), alert.get("event_key",""), alert.get("event_revision",""),
                     aid,
                 ),
             )
@@ -265,8 +306,8 @@ class DB:
         cur = self._x(
             """INSERT INTO alerts
             (item_id, source, category, title, url, level, why, actions, urgency, deadline,
-             created_at, event_date, notified, read, email_sent, duplicate_of, analyzed_by, rule_level, extra)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+             created_at, event_date, notified, read, email_sent, duplicate_of, analyzed_by, rule_level, extra, decision, event_key, event_revision)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 alert["item_id"], alert.get("source", ""), alert.get("category", ""),
                 alert.get("title", "")[:500], alert.get("url", ""),
@@ -277,6 +318,7 @@ class DB:
                 alert.get("analyzed_by", "rule"),
                 int(alert.get("rule_level") or 0),
                 json.dumps(alert.get("extra") or {}, ensure_ascii=False),
+                alert.get("decision",""), alert.get("event_key",""), alert.get("event_revision",""),
             ),
         )
         return cur.lastrowid
@@ -294,7 +336,7 @@ class DB:
         return d
 
     def list_alerts(self, limit=100, only_unread=False, min_level=None, category=None,
-                    exclude_duplicates=False, only_actionable=False):
+                    exclude_duplicates=False, only_actionable=False, decisions=None):
         sql = "SELECT * FROM alerts WHERE 1=1"
         args = []
         if only_unread:
@@ -303,6 +345,9 @@ class DB:
             sql += " AND COALESCE(duplicate_of,0)=0"
         if only_actionable:
             sql += " AND actions IS NOT NULL AND actions NOT IN ('[]','','null')"
+        if decisions:
+            sql += " AND decision IN (" + ",".join("?" for _ in decisions) + ")"
+            args.extend(decisions)
         if min_level is not None:
             sql += " AND level>=?"
             args.append(int(min_level))
@@ -317,12 +362,34 @@ class DB:
         rows = self._q("SELECT * FROM alerts WHERE id=?", (int(alert_id),))
         return self._row_alert(rows[0]) if rows else None
 
-    def alerts_to_notify(self, threshold):
+    def event_representatives(self, event_key, item_id):
+        if not event_key:
+            return []
+        return [self._row_alert(r) for r in self._q(
+            "SELECT * FROM alerts WHERE event_key=? AND item_id!=? AND COALESCE(duplicate_of,0)=0 ORDER BY id DESC",
+            (event_key,item_id))]
+
+    def alerts_to_notify(self, threshold, v2=False):
+        if v2:
+            return [self._row_alert(r) for r in self._q(
+                "SELECT * FROM alerts WHERE notified=0 AND decision IN ('ALERT','NOTICE') "
+                "AND COALESCE(duplicate_of,0)=0 AND (deadline='' OR deadline>=date('now','localtime')) "
+                "ORDER BY level DESC,id ASC LIMIT 20")]
         return [self._row_alert(r) for r in self._q(
             "SELECT * FROM alerts WHERE notified=0 AND level>=? AND COALESCE(duplicate_of,0)=0 "
-            "ORDER BY level DESC, id ASC LIMIT 20",
-            (int(threshold),),
-        )]
+            "ORDER BY level DESC, id ASC LIMIT 20", (int(threshold),))]
+
+    def v2_brief_items(self, limit=8):
+        return [self._row_alert(r) for r in self._q(
+            "SELECT * FROM alerts WHERE notified=0 AND decision IN ('ALERT','NOTICE','DIGEST') "
+            "AND COALESCE(duplicate_of,0)=0 AND source NOT IN ('nmc_weather','openmeteo') "
+            "AND (deadline='' OR deadline>=date('now','localtime')) ORDER BY level DESC,id ASC LIMIT ?",
+            (int(limit),))]
+
+    def latest_weather(self):
+        rows=self._q("SELECT * FROM alerts WHERE source IN ('nmc_weather','openmeteo') AND decision!='IGNORE' "
+                     "AND created_at>=datetime('now','localtime','-48 hours') ORDER BY (title LIKE '%未来3天%') DESC,id DESC LIMIT 1")
+        return self._row_alert(rows[0]) if rows else None
 
     def pending_notify_count(self):
         rows = self._q(
@@ -364,8 +431,12 @@ class DB:
         self._x("DELETE FROM alerts WHERE id=?", (int(alert_id),))
 
     # ---------- 邮件摘要（每 N 小时汇总一次新重点） ----------
-    def alerts_for_email(self, min_level):
+    def alerts_for_email(self, min_level, v2=False):
         """未通过邮件发送过、达到阈值的重点提醒（排除每日简报卡片与同类重复）。"""
+        if v2:
+            return [self._row_alert(r) for r in self._q(
+                "SELECT * FROM alerts WHERE email_sent=0 AND decision IN ('ALERT','NOTICE') "
+                "AND COALESCE(duplicate_of,0)=0 AND (deadline='' OR deadline>=date('now','localtime')) ORDER BY level DESC,id ASC")]
         rows = self._q(
             """SELECT * FROM alerts
                WHERE email_sent=0 AND level>=? AND COALESCE(duplicate_of,0)=0
