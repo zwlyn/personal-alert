@@ -57,7 +57,10 @@ def format_email_digest(alerts, cfg, now=None):
         hours = 4
     now = now or time.localtime()
     now_s = time.strftime("%Y-%m-%d %H:%M", now)
-    title = "【家庭重要信息】%s 新增 %d 条重点提醒" % (time.strftime("%m-%d %H:%M", now), len(alerts))
+    knowledge=bool(alerts) and all(a.get("decision")=="DIGEST" for a in alerts)
+    v2=any(a.get("decision") for a in alerts)
+    title = ("【个人情报精选】%s %d 条值得了解" if knowledge else
+             "【家庭重要信息】%s 新增 %d 条重点提醒") % (time.strftime("%m-%d %H:%M", now), len(alerts))
     web = (cfg or {}).get("web") or {}
     port = web.get("port", 8765)
     host = str(web.get("host") or "127.0.0.1")
@@ -68,16 +71,23 @@ def format_email_digest(alerts, cfg, now=None):
     lines = [
         "您好：",
         "",
-        "以下为最近一批新增的、对您德清家庭（2 位 80 岁老人、2 位 4 岁以下孩子）重要的信息，共 %d 条：" % len(alerts),
+        ("以下为已核实、有个人价值但无需立即行动的信息，共 %d 条：" if knowledge else
+         "以下为最近新增的个人与家庭重要信息，共 %d 条：") % len(alerts),
         "",
     ]
     for i, a in enumerate(alerts, 1):
-        lines.append("%d. [%s分·%s] %s" % (i, int(a.get("level") or 0), a.get("category") or "综合",
-                                          a.get("title") or ""))
+        label={"ALERT":"重要事项","NOTICE":"机会提醒","DIGEST":"值得了解"}.get(a.get("decision"))
+        if label:
+            lines.append("%d. [%s·%s] %s" % (i,label,a.get("category") or "综合",a.get("title") or ""))
+        else:
+            lines.append("%d. [%s分·%s] %s" % (i,int(a.get("level") or 0),a.get("category") or "综合",a.get("title") or ""))
         if a.get("urgency"):
             lines.append("   紧急度：" + str(a.get("urgency")))
         if a.get("why"):
-            lines.append("   为什么重要：" + str(a.get("why")))
+            lines.append("   对你的意义：" + str(a.get("why")))
+        evidence=(a.get("extra") or {}).get("evidence")
+        if evidence:
+            lines.append("   原文依据："+str(evidence)[:240])
         acts = a.get("actions") or []
         if acts:
             lines.append("   行动建议：")
@@ -94,7 +104,12 @@ def format_email_digest(alerts, cfg, now=None):
         lines.append(meta)
         lines.append("")
     lines.append("-" * 42)
-    lines.append("本邮件由“家庭重要信息预警助手”自动发送：仅在有新的重点信息时，每 %d 小时汇总发送一次。" % hours)
+    if knowledge:
+        lines.append("仅在有新的精选信息时每天最多发送一封，无需逐条反馈。")
+    elif v2:
+        lines.append("常规重点每 %d 小时汇总；临近办理/预约窗口及高风险预警可提前发送。" % hours)
+    else:
+        lines.append("本邮件由“家庭重要信息预警助手”自动发送：仅在有新的重点信息时，每 %d 小时汇总发送一次。" % hours)
     lines.append("在线看板：%s" % board)
     lines.append("发送时间：%s" % now_s)
     return title, "\n".join(lines)

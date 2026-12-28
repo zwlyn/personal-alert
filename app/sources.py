@@ -6,6 +6,7 @@ import json
 import re
 import xml.etree.ElementTree as ET
 from datetime import date, datetime, timedelta
+from email.utils import parsedate_to_datetime
 from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlparse, urlunparse
 
 from . import http_client as http, rules, policy
@@ -1110,6 +1111,49 @@ def fetch_bing_search(cfg, db):
     return items
 
 
+def search_hot_topic(topic, cfg, today=None):
+    """Bounded direct search for a public clue; only fresh trusted detail URLs are queued."""
+    today = today or date.today()
+    headline=clean_text(topic.get("title"), limit=160)
+    if not headline:
+        return []
+    # No LLM-generated URL or query, and no private profile sent to the search provider.
+    query=headline + (" 官方 发布" if topic.get("attempts") else "")
+    results=_bing_rss(query, timeout=10)
+    seen=set()
+    kind=topic.get("kind")
+    ranked=[]
+    def grams(t):
+        t=re.sub(r"\W+","",str(t).lower())
+        return {t[i:i+2] for i in range(len(t)-1)}
+    query_grams=grams(headline)
+    for r in results:
+        title=clean_text(r.get("title"),limit=200)
+        link=clean_url(r.get("link") or "")
+        if not title or not policy.trust_url(link) or link in seen:
+            continue
+        # Exclude obvious portals; never infer a publication date from scraping time.
+        if urlparse(link).path in ("","/"):
+            continue
+        try:
+            pub=parsedate_to_datetime(r.get("pub") or "").date()
+        except (ValueError,TypeError,OverflowError,AttributeError):
+            pub=_parse_date_any(r.get("pub")) or _parse_date_any(link)
+        if not pub or pub>today or pub<today-timedelta(days=7):
+            continue
+        seen.add(link)
+        cat="科技与认知" if kind=="knowledge" else rules.keyword_score(title)[2]
+        item={"id":make_id("bing_search",link),"source":"hot_verify","category":cat,
+                    "title":title,"url":link,"summary":clean_text(r.get("desc"),limit=300),
+                    "published":pub.isoformat(),"rule_level":48,"rule_reason":"热点主动核验（非热度）",
+                    "payload":{"hot_topic":headline,"hot_topic_id":topic["id"],"hot_kind":kind}}
+        overlap=len(query_grams & grams(title+" "+str(r.get("desc") or "")))
+        official=policy.trusted_action_url(link) and kind in ("risk","opportunity")
+        ranked.append((int(official),overlap,item))
+    ranked.sort(key=lambda x:(x[0],x[1]),reverse=True)
+    return [x[2] for x in ranked[:2]]
+
+
 # ---------------------------------------------------------------------------
 # 10. 大众网站热点：微博热搜 + 百度/头条/抖音热榜（严格关键词过滤，再交给模型复核）
 # 说明：小红书网页搜索需要登录 Cookie 与请求签名，没有公开接口，无法在本工具内直接抓取；
@@ -1163,11 +1207,18 @@ def _hot_keyword_filter(text):
     return True, score, hits, cat
 
 
-def _hot_item(source, board, rank, word, hot, url, text_extra=""):
+def _hot_item(source, board, rank, word, hot, url, text_extra="", cfg=None):
     word = clean_text(word)
     if not word:
         return None
     text = word + " " + (text_extra or "")
+    # Radar ingests all bounded public headlines. Legacy behavior remains available.
+    from . import radar
+    if cfg is not None and radar.enabled(cfg):
+        if rank > radar.bounded(cfg, "per_board", 1, 100):
+            return None
+        return {"id":make_id(source,board+"|"+word),"source":source,"title":word,
+                "url":clean_url(url) if url else "", "payload":{"board":board,"rank":rank}}
     ok, score, hits, cat = _hot_keyword_filter(text)
     if not ok:
         return None
@@ -1214,7 +1265,7 @@ def fetch_weibo_hot(cfg, db):
         seen.add(word)
         extra = clean_text(x.get("note") or "") + " " + clean_text(x.get("category") or "")
         url = "https://s.weibo.com/weibo?q=" + quote("#" + word.strip("#") + "#")
-        it = _hot_item("weibo_hot", "微博热搜", idx, word, x.get("num"), url, extra)
+        it = _hot_item("weibo_hot", "微博热搜", idx, word, x.get("num"), url, extra, cfg)
         if it:
             items.append(it)
     return items
@@ -1245,7 +1296,7 @@ def fetch_hot_boards(cfg, db):
                         url = it.get("url") or ("https://www.baidu.com/s?wd=" + quote(word))
                         x = _hot_item("hot_boards", "百度热搜", rank, word,
                                       it.get("hotScore") or it.get("hotChange"), url,
-                                      clean_text(it.get("desc") or ""))
+                                      clean_text(it.get("desc") or ""), cfg)
                         if x:
                             items.append(x)
         else:
@@ -1266,7 +1317,7 @@ def fetch_hot_boards(cfg, db):
                     continue
                 cid = d.get("ClusterId")
                 url = ("https://www.toutiao.com/trending/%s/" % cid) if cid else clean_url(d.get("Url") or "")
-                x = _hot_item("hot_boards", "头条热榜", rank, word, d.get("HotValue"), url)
+                x = _hot_item("hot_boards", "头条热榜", rank, word, d.get("HotValue"), url, cfg=cfg)
                 if x:
                     items.append(x)
         else:
@@ -1286,7 +1337,7 @@ def fetch_hot_boards(cfg, db):
                 if not word:
                     continue
                 url = "https://www.douyin.com/search/" + quote(word)
-                x = _hot_item("hot_boards", "抖音热榜", rank, word, d.get("hot_value"), url)
+                x = _hot_item("hot_boards", "抖音热榜", rank, word, d.get("hot_value"), url, cfg=cfg)
                 if x:
                     items.append(x)
         else:

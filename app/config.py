@@ -5,6 +5,8 @@ import json
 import os
 import threading
 
+from .radar import DEFAULTS as RADAR_DEFAULTS
+
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 BASE_DIR = os.path.dirname(APP_DIR)
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
@@ -47,7 +49,7 @@ FAMILY_OPPORTUNITY_QUERIES = [
 ]
 
 DEFAULT_CONFIG = {
-    "policy": {"enabled": True, "family_opportunity_queries": FAMILY_OPPORTUNITY_QUERIES},
+    "policy": {"enabled": True, "family_opportunity_queries": FAMILY_OPPORTUNITY_QUERIES, "hot_radar": RADAR_DEFAULTS},
     "api_key": "",
     "llm": {
         "base_url": "http://127.0.0.1:8080/v1",
@@ -108,8 +110,8 @@ DEFAULT_CONFIG = {
         "chinacdc": {"enabled": True, "interval": 3600, "title": "中国疾控中心健康提示"},
         "dqnews": {"enabled": True, "interval": 3600, "title": "德清新闻网"},
         "bing_search": {"enabled": True, "interval": 1800, "title": "Bing 网页搜索线索"},
-        "weibo_hot": {"enabled": False, "interval": 1800, "title": "微博热搜（大众热点）"},
-        "hot_boards": {"enabled": False, "interval": 1800, "title": "大众热榜（百度/头条/抖音）"},
+        "weibo_hot": {"enabled": True, "interval": 1800, "title": "微博热搜（大众热点）"},
+        "hot_boards": {"enabled": True, "interval": 1800, "title": "大众热榜（百度/头条/抖音）"},
         "hzhr": {"enabled": True, "interval": 1800, "title": "湖州人才网招聘公告"},
         "wjw_hz": {"enabled": True, "interval": 3600, "title": "湖州市卫健委（疫苗/门诊/健康）"},
     },
@@ -131,6 +133,8 @@ DEFAULT_CONFIG = {
             "digest_mode": True,
             "digest_hours": 4,
             "min_level": 60,
+            "knowledge_enabled": True, "knowledge_time": "18:00", "knowledge_limit": 5,
+            "urgent_immediate": True,
         },
     },
     "web": {"host": "127.0.0.1", "port": 8765, "open_browser": True},
@@ -156,7 +160,16 @@ def _normalize(cfg):
     """修正类型/范围，防止界面误操作把配置弄坏。"""
     if not isinstance(cfg, dict):
         cfg = {}
+    # V1.1 defaulted both hot sources off. Upgrade that specific configuration
+    # once; existing V1 settings and subsequent explicit switches are preserved.
+    old_policy=cfg.get("policy")
+    old_sources=cfg.get("sources") if isinstance(cfg.get("sources"),dict) else {}
+    restore_hot=isinstance(old_policy,dict) and old_policy.get("enabled",True) and "hot_radar" not in old_policy and all(
+        isinstance(old_sources.get(k),dict) and old_sources[k].get("enabled") is False for k in ("weibo_hot","hot_boards"))
     cfg = deep_merge(DEFAULT_CONFIG, cfg)
+    if restore_hot:
+        for key in ("weibo_hot","hot_boards"):
+            cfg["sources"][key]["enabled"]=True
     # 兼容列表被整体替换为空的情况
     if not cfg.get("search_queries"):
         cfg["search_queries"] = list(DEFAULT_SEARCH_QUERIES)
@@ -165,6 +178,13 @@ def _normalize(cfg):
     cfg["policy"]["enabled"] = bool(cfg["policy"].get("enabled", True))
     if not isinstance(cfg["policy"].get("family_opportunity_queries"),list):
         cfg["policy"]["family_opportunity_queries"] = list(FAMILY_OPPORTUNITY_QUERIES)
+    if not isinstance(cfg["policy"].get("hot_radar"),dict):
+        cfg["policy"]["hot_radar"]=copy.deepcopy(RADAR_DEFAULTS)
+    r=cfg["policy"]["hot_radar"]
+    r["enabled"]=bool(r.get("enabled",True))
+    if not isinstance(r.get("interests"),list):
+        r["interests"]=list(RADAR_DEFAULTS["interests"])
+    r["interests"]=[str(v).strip()[:200] for v in r["interests"] if str(v).strip()][:20]
     llm = cfg["llm"]
     try:
         llm["timeout"] = max(10, min(600, int(llm.get("timeout", 120))))
@@ -232,6 +252,18 @@ def _normalize(cfg):
     except Exception:
         em["min_level"] = int(th.get("notify", 60))
     em["digest_mode"] = bool(em.get("digest_mode", True))
+    em["knowledge_enabled"] = bool(em.get("knowledge_enabled",True))
+    em["urgent_immediate"] = bool(em.get("urgent_immediate",True))
+    try:
+        em["knowledge_limit"]=max(1,min(10,int(em.get("knowledge_limit",5))))
+    except (ValueError,TypeError):
+        em["knowledge_limit"]=5
+    try:
+        h,m=map(int,str(em.get("knowledge_time","18:00")).split(":"))
+        assert 0<=h<24 and 0<=m<60
+        em["knowledge_time"]=f"{h:02d}:{m:02d}"
+    except (ValueError,TypeError,AssertionError):
+        em["knowledge_time"]="18:00"
     em["use_ssl"] = bool(em.get("use_ssl", True))
     try:
         cfg["schedule"]["search_queries_per_loop"] = max(1, min(10, int(cfg["schedule"].get("search_queries_per_loop", 4))))

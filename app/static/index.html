@@ -105,7 +105,7 @@
           <label class="inline span2"><input type="checkbox" id="llm_enabled"> 启用模型分析（关闭或没有 Key 时自动降级为规则引擎）</label>
           <label class="inline span2"><input type="checkbox" id="disable_thinking"> 关闭模型思考过程（推荐：更快、JSON 不易被截断）</label>
         </div>
-        <p class="hint">先用本地规则给每条信息打分预筛：低于“预筛门槛”（默认 50 分）的条目直接规则归档，不调用大模型（分析方式显示“规则预筛”）；只有达到门槛的重点候选才交给模型，并受“每轮上限/每日上限”约束。微博/热榜类本身已按关键词严格过滤，门槛为 25 分。把“预筛门槛”设为 0 表示全部送模型。</p>
+        <p class="hint">先用本地规则给每条信息打分预筛：低于“预筛门槛”（默认 50 分）的条目直接规则归档，不调用大模型（分析方式显示“规则预筛”）；只有达到门槛的重点候选才交给模型，并受“每轮上限/每日上限”约束。V2 热榜由独立雷达批量筛选，仅核实后的原文才进入正式分析。把“预筛门槛”设为 0 表示全部送模型。</p>
         <div class="row-actions">
           <button type="button" id="btnTestLlm">测试模型连接</button>
           <button type="button" id="btnReanalyze">用模型重新分析最近 7 天</button>
@@ -177,6 +177,14 @@
           </label>
           <label class="inline"><input type="checkbox" id="email_ssl"> 使用 SSL（465 端口一般勾选）</label>
           <label class="inline span2"><input type="checkbox" id="email_digest_mode"> 汇总模式：仅在有新的重点信息时，每 N 小时发送一封摘要邮件（推荐）</label>
+          <label class="inline span2"><input type="checkbox" id="urgent_immediate"> 临期预约/报名与高风险预警优先发邮件（不等常规汇总）</label>
+          <label class="inline span2"><input type="checkbox" id="knowledge_enabled"> 每日情报精选（只发送有价值的已核实进展）</label>
+          <label>精选邮件时间
+            <input type="time" id="knowledge_time">
+          </label>
+          <label>精选邮件最多条数
+            <input type="number" min="1" max="10" id="knowledge_limit">
+          </label>
           <label>邮件汇总间隔（小时）
             <input id="email_digest_hours" type="number" min="1" max="48">
           </label>
@@ -211,6 +219,12 @@
       <div class="panel">
         <h2>信息源与搜索关键词</h2>
         <div id="sourceToggles" class="source-toggles"></div>
+        <label class="inline"><input type="checkbox" id="radar_enabled"> 启用热点发现与主动搜索核验（热榜仅作线索）</label>
+        <label class="block">热点探索兴趣（每行一条；无需在邮件中反馈）
+          <textarea id="radar_interests" rows="4"></textarea>
+        </label>
+        <p class="hint">热榜标题只用于发现线索；先合并相同及近同标题，再批量判断潜在价值、搜索可信原文。热度变化本身不会发送邮件。</p>
+
         <label class="block">搜索关键词（每行一条，用于 Bing 网页搜索线索，轮换抓取）
           <textarea id="search_queries" rows="7"></textarea>
         </label>

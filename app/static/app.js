@@ -348,6 +348,13 @@
     $("#email_ssl").checked = em.use_ssl !== false;
     $("#email_digest_mode").checked = em.digest_mode !== false;
     $("#email_digest_hours").value = em.digest_hours || 4;
+    $("#urgent_immediate").checked = em.urgent_immediate !== false;
+    $("#knowledge_enabled").checked = em.knowledge_enabled !== false;
+    $("#knowledge_time").value = em.knowledge_time || "18:00";
+    $("#knowledge_limit").value = em.knowledge_limit || 5;
+    const radar = (cfg.policy || {}).hot_radar || {};
+    $("#radar_enabled").checked = radar.enabled !== false;
+    $("#radar_interests").value = (radar.interests || []).join("\n");
     $("#email_min_level").value = (em.min_level === undefined || em.min_level === null) ? 60 : em.min_level;
 
     $("#location").value = (cfg.profile && cfg.profile.location) || "";
@@ -406,12 +413,15 @@
           password: val("#smtp_pass"), to: val("#email_to"), use_ssl: chk("#email_ssl"),
           digest_mode: chk("#email_digest_mode"), digest_hours: num("#email_digest_hours", 4),
           min_level: num("#email_min_level", 60),
+          urgent_immediate: chk("#urgent_immediate"), knowledge_enabled: chk("#knowledge_enabled"),
+          knowledge_time: val("#knowledge_time"), knowledge_limit: num("#knowledge_limit", 5),
         },
       },
       profile: {
         location: val("#location"), has_car: chk("#has_car"),
         family: textToFamily(val("#family")), concerns: lines(val("#concerns")),
       },
+      policy: {hot_radar: {enabled: chk("#radar_enabled"), interests: lines(val("#radar_interests"))}},
       search_queries: lines(val("#search_queries")),
       sources: {},
     };
@@ -562,6 +572,9 @@
       ["最近心跳", st.heartbeat_at || ""],
       ["最近一轮完成", st.last_tick_finished || ""],
       ["待分析条目", String(st.pending_items || 0)],
+      ["热点雷达", st.hot_radar_enabled ? "待筛 " + ((st.hot_radar || {}).new || 0) +
+          " · 待检索 " + ((st.hot_radar || {}).search || 0) + " · 待正文核验 " + ((st.hot_radar || {}).waiting || 0) +
+          " · 已覆盖 " + ((st.hot_radar || {}).done || 0) : "未启用"],
       ["未读提醒", String((st.counts || {}).alerts_unread || 0)],
       ["提醒总数", String((st.counts || {}).alerts_total || 0)],
       ["模型配置", st.llm_configured ? "已配置" : "未配置"],

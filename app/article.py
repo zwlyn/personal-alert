@@ -2,14 +2,18 @@
 """Bounded detail fetch for trustworthy public sources; never treat navigation as facts."""
 from html.parser import HTMLParser
 from urllib.request import Request, build_opener, HTTPRedirectHandler
-from .policy import trust_url
+from .policy import trust_url, trusted_action_url
 from .http_client import UA, _decode
 
 MAX_BYTES = 750_000
 
 class _TrustedRedirect(HTTPRedirectHandler):
+    def __init__(self, allowed=trust_url):
+        super().__init__()
+        self.allowed=allowed
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if not trust_url(newurl):
+        if not self.allowed(newurl):
             return None
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
@@ -62,9 +66,11 @@ def fetch_detail(url,timeout=8):
     if not trust_url(url):
         return ""
     try:
-        op=build_opener(_TrustedRedirect())
+        # Never let an actionable-source redirect silently downgrade to a knowledge-only domain.
+        allowed=trusted_action_url if trusted_action_url(url) else trust_url
+        op=build_opener(_TrustedRedirect(allowed))
         with op.open(Request(url,headers={"User-Agent":UA,"Accept":"text/html"}),timeout=timeout) as r:
-            if not trust_url(r.geturl()) or "html" not in r.headers.get("Content-Type","").lower():
+            if not allowed(r.geturl()) or "html" not in r.headers.get("Content-Type","").lower():
                 return ""
             raw=r.read(MAX_BYTES+1)
             if len(raw)>MAX_BYTES:

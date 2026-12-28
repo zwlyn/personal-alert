@@ -59,6 +59,24 @@ CREATE TABLE IF NOT EXISTS alerts (
 CREATE INDEX IF NOT EXISTS idx_alerts_created ON alerts(created_at);
 CREATE INDEX IF NOT EXISTS idx_alerts_notified ON alerts(notified);
 
+-- Radar clues are not notification records. They persist independently of model/delivery.
+CREATE TABLE IF NOT EXISTS hot_topics (
+    id TEXT PRIMARY KEY, title TEXT NOT NULL, norm TEXT NOT NULL,
+    first_seen TEXT NOT NULL, last_seen TEXT NOT NULL,
+    hint INTEGER NOT NULL DEFAULT 0, best_rank INTEGER NOT NULL DEFAULT 999,
+    state TEXT NOT NULL DEFAULT 'new', kind TEXT DEFAULT '', reason TEXT DEFAULT '',
+    attempts INTEGER NOT NULL DEFAULT 0, next_at TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_hot_pending ON hot_topics(state,next_at,last_seen);
+CREATE TABLE IF NOT EXISTS hot_sightings (
+    topic_id TEXT NOT NULL, board TEXT NOT NULL, first_seen TEXT NOT NULL,
+    last_seen TEXT NOT NULL, best_rank INTEGER NOT NULL, PRIMARY KEY(topic_id,board)
+);
+
+CREATE TABLE IF NOT EXISTS hot_topic_links (
+    topic_id TEXT NOT NULL, item_id TEXT NOT NULL, PRIMARY KEY(topic_id,item_id)
+);
+
 CREATE TABLE IF NOT EXISTS sources (
     name TEXT PRIMARY KEY,
     title TEXT,
@@ -255,6 +273,88 @@ class DB:
         """启动时把上次中断遗留的 analyzing 状态复位。"""
         self._x("UPDATE items SET status='new' WHERE status='analyzing'")
 
+    # ---------- hot-list radar ----------
+    def observe_hot(self, title, board, rank, now=None):
+        from . import radar
+        now = now or datetime.now()
+        at = now.strftime("%Y-%m-%d %H:%M:%S")
+        norm = radar.normalize(title)
+        if not norm or board not in ("微博热搜", "百度热搜", "头条热榜", "抖音热榜"):
+            return False
+        rank = max(1,min(999,int(rank or 999)))
+        key = radar.topic_key(title)
+        with self._tx() as conn:
+            old = conn.execute("SELECT * FROM hot_topics WHERE id=?",(key,)).fetchone()
+            if old is None:
+                cutoff=(now-timedelta(days=2)).strftime("%Y-%m-%d %H:%M:%S")
+                recent=conn.execute("SELECT * FROM hot_topics WHERE last_seen>=? ORDER BY last_seen DESC LIMIT 800",(cutoff,)).fetchall()
+                old=next((r for r in recent if radar.near_same(norm,r["norm"])),None)
+            new = old is None
+            if new:
+                conn.execute("INSERT INTO hot_topics(id,title,norm,first_seen,last_seen,hint,best_rank) VALUES(?,?,?,?,?,?,?)",
+                             (key,title[:200],norm,at,at,radar.hint(title),rank))
+            else:
+                key=old["id"]
+                # A long absence can mean a new episode of the same headline. Never re-trigger from rank churn.
+                if old["last_seen"] < (now-timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S"):
+                    conn.execute("UPDATE hot_topics SET state='new',attempts=0,next_at='',first_seen=?,kind='',reason='',best_rank=? WHERE id=?",(at,rank,key))
+                    conn.execute("DELETE FROM hot_sightings WHERE topic_id=?",(key,))
+                    conn.execute("DELETE FROM hot_topic_links WHERE topic_id=?",(key,))
+                    new=True
+                conn.execute("UPDATE hot_topics SET last_seen=?,best_rank=min(best_rank,?) WHERE id=?",(at,rank,key))
+            conn.execute("INSERT INTO hot_sightings(topic_id,board,first_seen,last_seen,best_rank) VALUES(?,?,?,?,?) "
+                         "ON CONFLICT(topic_id,board) DO UPDATE SET last_seen=excluded.last_seen,best_rank=min(best_rank,excluded.best_rank)",
+                         (key,board,at,at,rank))
+        return new
+
+    def hot_candidates(self,state,now,limit=100,only_explore=False):
+        at=now.strftime("%Y-%m-%d %H:%M:%S")
+        cutoff=(now-timedelta(days=2)).strftime("%Y-%m-%d %H:%M:%S")
+        return self._q("SELECT t.*, (SELECT COUNT(*) FROM hot_sightings s WHERE s.topic_id=t.id) AS board_count "
+                       "FROM hot_topics t WHERE t.state=? AND t.next_at<=? AND t.last_seen>=? "
+                       + ("AND t.hint=0 " if only_explore else "") +
+                       "ORDER BY t.hint DESC,t.best_rank ASC,t.first_seen ASC LIMIT ?",(state,at,cutoff,int(limit)))
+
+    def hot_decision(self,topic_id,result,now):
+        state="search" if result["decision"]=="SEARCH" else "ignore"
+        self._x("UPDATE hot_topics SET state=?,kind=?,reason=?,attempts=0,next_at='' WHERE id=? AND state='new'",
+                (state,result["kind"],result["reason"],topic_id))
+
+    def hot_retry(self,topic_id,state,now,max_attempts):
+        next_at=(now+timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S")
+        self._x("UPDATE hot_topics SET attempts=attempts+1, state=CASE WHEN attempts+1>=? THEN 'unverified' ELSE state END, next_at=? WHERE id=? AND state=?",
+                (max_attempts,next_at,topic_id,state))
+
+    def hot_wait(self,topic_id,item_ids,now):
+        with self._tx() as conn:
+            conn.execute("DELETE FROM hot_topic_links WHERE topic_id=?",(topic_id,))
+            conn.executemany("INSERT OR IGNORE INTO hot_topic_links(topic_id,item_id) VALUES(?,?)",
+                             [(topic_id,iid) for iid in item_ids])
+            conn.execute("UPDATE hot_topics SET state='waiting',attempts=attempts+1,next_at=? WHERE id=? AND state='search'",
+                         (now.strftime("%Y-%m-%d %H:%M:%S"),topic_id))
+
+    def sync_hot_outcomes(self,now):
+        """No search hit is itself verified. Retry boundedly if details failed or are tentative."""
+        at=now.strftime("%Y-%m-%d %H:%M:%S")
+        for topic in self._q("SELECT * FROM hot_topics WHERE state='waiting' ORDER BY next_at LIMIT 100"):
+            rows=self._q("SELECT i.status,a.decision,a.extra FROM hot_topic_links l "
+                         "LEFT JOIN items i ON l.item_id=i.id LEFT JOIN alerts a ON l.item_id=a.item_id WHERE l.topic_id=?",(topic["id"],))
+            decisions=[r.get("decision") for r in rows]
+            if any(d in ("ALERT","NOTICE","DIGEST") for d in decisions):
+                self._x("UPDATE hot_topics SET state='done' WHERE id=?",(topic["id"],))
+            elif any(r.get("status") in ("new","analyzing") for r in rows) and topic["next_at"] >= (now-timedelta(hours=24)).strftime("%Y-%m-%d %H:%M:%S"):
+                continue
+            elif topic["attempts"]<2:
+                # Tentative or unverified results get a bounded second search for a material update.
+                delay=12 if "TRACK" in decisions else 1
+                self._x("UPDATE hot_topics SET state='search',next_at=? WHERE id=?",
+                        ((now+timedelta(hours=delay)).strftime("%Y-%m-%d %H:%M:%S"),topic["id"]))
+            else:
+                self._x("UPDATE hot_topics SET state='unverified' WHERE id=?",(topic["id"],))
+
+    def hot_stats(self):
+        return {r["state"]:r["n"] for r in self._q("SELECT state,COUNT(*) n FROM hot_topics GROUP BY state")}
+
     # ---------- alerts ----------
     def save_alert(self, alert):
         """写入提醒；同一 item 已存在时更新分析结果并重置为未读/未通知（用于重新分析）。
@@ -379,12 +479,13 @@ class DB:
             "SELECT * FROM alerts WHERE notified=0 AND level>=? AND COALESCE(duplicate_of,0)=0 "
             "ORDER BY level DESC, id ASC LIMIT 20", (int(threshold),))]
 
-    def v2_brief_items(self, limit=8):
+    def v2_brief_items(self, limit=8, exclude_knowledge=False):
         return [self._row_alert(r) for r in self._q(
             "SELECT * FROM alerts WHERE notified=0 AND decision IN ('ALERT','NOTICE','DIGEST') "
             "AND COALESCE(duplicate_of,0)=0 AND source NOT IN ('nmc_weather','openmeteo') "
-            "AND (deadline='' OR deadline>=date('now','localtime')) ORDER BY level DESC,id ASC LIMIT ?",
-            (int(limit),))]
+            "AND (deadline='' OR deadline>=date('now','localtime')) "
+            + ("AND decision!='DIGEST' " if exclude_knowledge else "") +
+            "ORDER BY level DESC,id ASC LIMIT ?",(int(limit),))]
 
     def latest_weather(self):
         rows=self._q("SELECT * FROM alerts WHERE source IN ('nmc_weather','openmeteo') AND decision!='IGNORE' "
@@ -445,6 +546,15 @@ class DB:
             (int(min_level),),
         )
         return [self._row_alert(r) for r in rows]
+
+    def knowledge_for_email(self,limit=5):
+        """Only current verified non-actionable representatives, no weather chatter/backfill."""
+        return [self._row_alert(r) for r in self._q(
+            "SELECT * FROM alerts WHERE email_sent=0 AND decision='DIGEST' AND event_key!='' "
+            "AND COALESCE(duplicate_of,0)=0 AND source NOT IN ('nmc_weather','openmeteo','daily_brief') "
+            "AND created_at>=datetime('now','localtime','-36 hours') "
+            "AND (deadline='' OR deadline>=date('now','localtime')) ORDER BY created_at DESC,id DESC LIMIT ?",
+            (int(limit),))]
 
     def recent_alerts_for_dedup(self, days=30, limit=800, include_duplicates=False):
         """取最近 N 天的提醒用于语义去重比对（默认只看未标重复的“代表”提醒）。"""
@@ -610,3 +720,7 @@ class DB:
         self._x("DELETE FROM items WHERE fetched_at < datetime(?, '-%d days')" % int(days), (cutoff,))
         self._x("DELETE FROM notifications WHERE created_at < datetime(?, '-%d days')" % int(days), (cutoff,))
         self._x("DELETE FROM runs WHERE started_at < datetime(?, '-%d days')" % int(days), (cutoff,))
+        self._x("DELETE FROM hot_topics WHERE last_seen < datetime(?, '-%d days')" % int(days), (cutoff,))
+        self._x("DELETE FROM hot_sightings WHERE topic_id NOT IN (SELECT id FROM hot_topics)")
+        self._x("DELETE FROM hot_topic_links WHERE topic_id NOT IN (SELECT id FROM hot_topics)")
+        self._x("DELETE FROM kv WHERE k LIKE 'radar:%' AND substr(k,-10)<date(?, '-30 days')",(cutoff,))

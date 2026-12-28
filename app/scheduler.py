@@ -5,7 +5,7 @@ import threading
 import time
 from datetime import date, datetime, timedelta
 
-from . import llm, rules, sources, policy, article
+from . import llm, rules, sources, policy, article, radar
 from .db import now_str
 
 log = logging.getLogger("alert.scheduler")
@@ -54,6 +54,7 @@ class Scheduler(threading.Thread):
         self.llm_consecutive_fail = 0
         self._llm_fail_at = 0.0
         self.last_run_summary = {}
+        self._last_radar_run = 0.0
         # 重启后从数据库恢复“最近一次模型分析成功时间/错误”，看板可显示历史状态
         try:
             self.llm_last_ok_at = self.db.get_kv("llm_last_ok_at", "") or ""
@@ -100,6 +101,11 @@ class Scheduler(threading.Thread):
         base = max(120, poll * 60)
         if name == "nmc_alarm":
             return min(300, base)
+        if name in policy.HOT_SOURCES and radar.enabled(cfg):
+            try:
+                return max(120,min(3600,int(((cfg.get("sources") or {}).get(name) or {}).get("interval",1800))))
+            except (TypeError,ValueError):
+                return 1800
         return base
 
     def tick(self):
@@ -135,11 +141,23 @@ class Scheduler(threading.Thread):
                     return
                 self._last_source_run[name] = time.time()
                 items_new_total += self.run_source(name, cfg)
+            self._init_email_digest(cfg)
             self.process_pending(cfg)
             self.notify_new_alerts(cfg)
             self.check_events(cfg)
             self.check_daily_brief(cfg)
             self.check_email_digest(cfg)
+            self.check_knowledge_email(cfg)
+            # Radar is lower priority than ordinary official alerts and email delivery.
+            if radar.enabled(cfg) and self._llm_ready(cfg) and not self._analyze_paused(cfg):
+                if time.time()-self._last_radar_run >= radar.bounded(cfg,"run_minutes",2,120)*60:
+                    self._last_radar_run=time.time()
+                    try:
+                        count=radar.run(self.db,cfg)
+                        if count:
+                            log.info("热点雷达：%d 条原文线索进入核验队列",count)
+                    except Exception:
+                        log.exception("热点雷达运行失败")
             self.maintenance(cfg)
             alerts_delta = max(0, self.db.counts().get("alerts_total", 0) - alerts_before)
             if due or items_new_total or alerts_delta:
@@ -190,6 +208,11 @@ class Scheduler(threading.Thread):
             items = uniq
             new_count = 0
             for it in items:
+                if name in policy.HOT_SOURCES and radar.enabled(cfg):
+                    payload=it.get("payload") or {}
+                    if self.db.observe_hot(it["title"],payload.get("board",""),payload.get("rank",999)):
+                        new_count+=1
+                    continue
                 if self.db.add_item(it, recheck_changed=policy.enabled(cfg) and name not in policy.STRUCTURED_SOURCES | policy.HOT_SOURCES | {"bing_search"}):
                     new_count += 1
                     payload = it.get("payload") or {}
@@ -326,7 +349,7 @@ class Scheduler(threading.Thread):
                 thr = self.PRESCREEN_SOURCE_MIN.get(src, prescreen)
             if policy.enabled(cfg) and src in ("deqing_gov","huzhou_gov","dqnews","huzhou_hrss","hzhr","wjw_hz","chinacdc","ruankao"):
                 thr = 0
-            if policy.enabled(cfg) and src == "bing_search" and policy.trust_url(it.get("url")):
+            if policy.enabled(cfg) and src in ("bing_search","hot_verify") and policy.trust_url(it.get("url")):
                 thr = 0
             force = bool(it.get("force_llm"))
             if policy.enabled(cfg) and src in policy.HOT_SOURCES and not force:
@@ -551,8 +574,10 @@ class Scheduler(threading.Thread):
                         "event": res.get("event") or {},
                         "evidence": res.get("evidence",""),
                         "source_version": res.get("source_version",""),
+                        "hot_topic": payload.get("hot_topic",""),
+                        "hot_topic_id": payload.get("hot_topic_id",""),
                         "source_title": (((cfg.get("sources") or {}).get(item.get("source")) or {}).get("title")
-                                         or item.get("source") or ""),
+                                         or ("热点原文核验" if item.get("source")=="hot_verify" else item.get("source")) or ""),
                         "rule_reason": item.get("rule_reason", ""),
                     },
                 }
@@ -624,6 +649,8 @@ class Scheduler(threading.Thread):
                 if v2 and (not isinstance(delivery,dict) or not any(isinstance(x,dict) and x.get("ok") for x in delivery.values())):
                     continue
                 self.db.mark_alert_notified(a["id"])
+                if v2 and isinstance(delivery,dict) and (delivery.get("email") or {}).get("ok"):
+                    self.db.mark_alerts_email_sent([a["id"]])
                 sent += 1
                 log.info("已提醒 [%d分] %s", int(a.get("level") or 0), a.get("title", "")[:60])
             except Exception:
@@ -697,7 +724,9 @@ class Scheduler(threading.Thread):
         threshold = int(th.get("notify", 60))
         since = (now - timedelta(hours=24)).strftime("%Y-%m-%d %H:%M:%S")
         v2 = policy.enabled(cfg)
-        recent = self.db.v2_brief_items() if v2 else self.db.recent_alerts_since(since, min_level=threshold)
+        em=((cfg.get("notify") or {}).get("email") or {})
+        separate_knowledge=bool(em.get("enabled") and em.get("knowledge_enabled",True) and em.get("smtp_host") and em.get("to") and em.get("password"))
+        recent = self.db.v2_brief_items(exclude_knowledge=separate_knowledge) if v2 else self.db.recent_alerts_since(since, min_level=threshold)
         # 去重（按 item_id）
         seen = set()
         items = []
@@ -777,6 +806,8 @@ class Scheduler(threading.Thread):
         covered = items if v2 else pending
         if v2 and (not isinstance(delivery,dict) or not any(isinstance(x,dict) and x.get("ok") for x in delivery.values())):
             covered = []
+        if v2 and isinstance(delivery,dict) and (delivery.get("email") or {}).get("ok"):
+            self.db.mark_alerts_email_sent([a["id"] for a in covered])
         for a in covered:
             try:
                 self.db.mark_alert_notified(a["id"])
@@ -787,6 +818,70 @@ class Scheduler(threading.Thread):
     # ------------------------------------------------------------------
     # 邮件摘要：仅在有新的重点信息时，每 N 小时（默认 4 小时）汇总发送一封
     # ------------------------------------------------------------------
+    def _init_email_digest(self,cfg):
+        em=((cfg.get("notify") or {}).get("email") or {})
+        if not (em.get("enabled") and em.get("smtp_host") and em.get("to") and em.get("password")):
+            return False
+        if not self.db.get_kv("email_digest_init"):
+            self.db.mark_all_alerts_email_sent()
+            self.db.set_kv("email_digest_init",now_str())
+            return True
+        return False
+
+    def check_knowledge_email(self,cfg=None):
+        cfg=cfg or self.cfg.plain()
+        em=((cfg.get("notify") or {}).get("email") or {})
+        if not policy.enabled(cfg) or not em.get("knowledge_enabled",True) or not (
+                em.get("enabled") and em.get("smtp_host") and em.get("to") and em.get("password")):
+            return
+        if self._init_email_digest(cfg):
+            return
+        now=datetime.now()
+        today=now.strftime("%Y-%m-%d")
+        h,m=_parse_hhmm(em.get("knowledge_time"),"18:00")
+        if now.hour*60+now.minute<h*60+m or self.db.get_kv("knowledge_email_date")==today:
+            return
+        try:
+            if time.time()<float(self.db.get_kv("knowledge_email_retry","0") or 0):
+                return
+        except ValueError:
+            pass
+        items=self.db.knowledge_for_email(limit=max(1,min(10,int(em.get("knowledge_limit",5)))))
+        if not items:
+            return
+        try:
+            ok,err,_=self.notifier.send_email_digest(items,cfg)
+        except Exception as e:
+            ok,err=False,repr(e)
+        if ok:
+            self.db.mark_alerts_email_sent([a["id"] for a in items])
+            self.db.set_kv("knowledge_email_date",today)
+            self.db.set_kv("knowledge_email_retry","0")
+        else:
+            self.db.set_kv("knowledge_email_retry",str(time.time()+600))
+            log.warning("精选邮件发送失败：%s",str(err)[:200])
+
+    def _send_priority_email(self,alerts,cfg):
+        if not alerts:
+            return
+        try:
+            if time.time()<float(self.db.get_kv("priority_email_retry","0") or 0):
+                return
+        except ValueError:
+            pass
+        try:
+            ok,err,_=self.notifier.send_email_digest(alerts,cfg)
+        except Exception as e:
+            ok,err=False,repr(e)
+        if ok:
+            self.db.mark_alerts_email_sent([a["id"] for a in alerts])
+            for a in alerts:
+                self.db.mark_alert_notified(a["id"])
+            self.db.set_kv("priority_email_retry","0")
+        else:
+            self.db.set_kv("priority_email_retry",str(time.time()+600))
+            log.warning("紧急邮件发送失败：%s",str(err)[:200])
+
     def check_email_digest(self, cfg=None):
         cfg = cfg or self.cfg.plain()
         n = cfg.get("notify") or {}
@@ -798,13 +893,20 @@ class Scheduler(threading.Thread):
         except Exception:
             hours = 4
         interval = hours * 3600
-        # 首次启用：把现有存量提醒标记为“已发”，只发送启用之后新增的重点信息
-        if not self.db.get_kv("email_digest_init"):
-            self.db.mark_all_alerts_email_sent()
-            self.db.set_kv("email_digest_init", now_str())
-            log.info("邮件摘要首次初始化：已有提醒不补发，之后仅发送新增重点信息（每 %d 小时汇总，收件人 %s）",
-                     hours, em.get("to"))
+        if self._init_email_digest(cfg):
             return
+        v2=policy.enabled(cfg)
+        # Immediate mode: successful individual emails are marked above; recover failures
+        # or previously silent items through the separately throttled email lane.
+        if v2 and not em.get("digest_mode",True):
+            unsent=self.db.alerts_for_email(0,v2=True)
+            if is_silent(datetime.now(),cfg):
+                unsent=[a for a in unsent if em.get("urgent_immediate",True) and policy.priority_email(a)]
+            self._send_priority_email(unsent,cfg)
+            return
+        if v2 and em.get("urgent_immediate",True):
+            self._send_priority_email([a for a in self.db.alerts_for_email(0,v2=True)
+                                       if policy.priority_email(a)],cfg)
         try:
             last_ts = float(self.db.get_kv("email_digest_last_ts", "0") or 0)
         except Exception:
@@ -818,7 +920,9 @@ class Scheduler(threading.Thread):
             min_level = int(ml) if ml is not None else threshold
         except Exception:
             min_level = threshold
-        alerts = self.db.alerts_for_email(min_level, v2=policy.enabled(cfg))
+        alerts = self.db.alerts_for_email(min_level, v2=v2)
+        if v2 and em.get("urgent_immediate",True):
+            alerts=[a for a in alerts if not policy.priority_email(a)]
         if not alerts:
             return  # 没有新的重点信息不发邮件
         try:
@@ -827,6 +931,9 @@ class Scheduler(threading.Thread):
             ok, err, subject = False, repr(e), ""
         if ok:
             self.db.mark_alerts_email_sent([a["id"] for a in alerts])
+            if v2:
+                for a in alerts:
+                    self.db.mark_alert_notified(a["id"])
             self.db.set_kv("email_digest_last_ts", str(now_ts))
             log.info("邮件摘要已发送：%d 条重点信息 -> %s（%s）", len(alerts), em.get("to"), subject)
         else:
@@ -885,6 +992,8 @@ class Scheduler(threading.Thread):
             "llm_last_error": self.llm_last_error,
             "llm_last_ok_at": self.llm_last_ok_at,
             "pending_items": self.db.pending_count(),
+            "hot_radar_enabled": radar.enabled(cfg),
+            "hot_radar": self.db.hot_stats(),
             "next_sources": nxt[:4],
             "source_status": self.db.list_sources(),
             "counts": self.db.counts(),
