@@ -1,0 +1,327 @@
+# -*- coding: utf-8 -*-
+"""配置管理：默认配置、深度合并、原子保存、对外脱敏。"""
+import copy
+import json
+import os
+import threading
+
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+BASE_DIR = os.path.dirname(APP_DIR)
+CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
+DATA_DIR = os.path.join(BASE_DIR, "data")
+DB_PATH = os.path.join(DATA_DIR, "alert.db")
+LOG_DIR = os.path.join(DATA_DIR, "logs")
+TMP_DIR = os.path.join(DATA_DIR, "tmp")
+STATIC_DIR = os.path.join(APP_DIR, "static")
+
+DEFAULT_SEARCH_QUERIES = [
+    "德清 暴雨 预警",
+    "德清 台风 预警",
+    "德清 停水 停电 通知",
+    "德清 停气 燃气 通知",
+    "德清 道路 封道 施工 绕行",
+    "德清 公交 线路 调整",
+    "德清 医院 停诊 疫苗 接种",
+    "德清 学校 开学 放假 调课",
+    "德清 天气 预警",
+    "湖州 暴雨 台风 预警",
+    "湖州 气象 预警",
+    "浙江 流感 疫情 预警",
+    "浙江疾控 健康提示",
+    "软考 报名 时间 浙江",
+    "浙江 软考 2027",
+    "德清 教师 招聘 公告",
+    "德清 教育局 教师 招聘",
+    "湖州 教师 招聘 公告",
+    "湖州 事业单位 招聘 公告",
+    "浙江 英语教师 招聘",
+]
+
+DEFAULT_CONFIG = {
+    "api_key": "",
+    "llm": {
+        "base_url": "http://127.0.0.1:8080/v1",
+        "model": "qwen4-35b-a3b-ud-iq4_xs",
+        "verify_ssl": False,
+        "timeout": 120,
+        "temperature": 0.2,
+        "max_tokens": 2600,
+        "disable_thinking": True,
+        "batch_size": 5,
+        "max_per_loop": 20,
+        "prescreen_min_level": 50,
+        "daily_budget": 120,
+        "enabled": True,
+    },
+    "profile": {
+        "location": "示例省·示例市·示例县",
+        "family": [
+            {"role": "老人", "count": 2, "age": "约80岁",
+             "note": "高龄，重点关注心脑血管、呼吸道感染、跌倒、极端天气防护与就医"},
+            {"role": "儿童", "count": 2, "age": "4岁以下",
+             "note": "幼儿，重点关注发热与用药安全、传染病、疫苗、看护与出行安全"},
+            {"role": "父母（本人）", "count": 2, "age": "成年人",
+             "note": "需要通勤、开车，负责照护老人小孩及采购药品物资"},
+        ],
+        "has_car": True,
+        "concerns": [
+            "突发公共卫生事件与传染病（如新冠、流感、手足口病、诺如病毒）：儿童退热药（对乙酰氨基酚/布洛芬混悬液）、口罩、消毒用品、老人重症防护、疫苗接种",
+            "极端天气（暴雨、台风、高温、寒潮、暴雪、大风、冰雹、雷电）：出行安全（开车避开低洼路段、隧道、下穿立交、地下车库，不涉水）、停水停电停气、老人小孩防暑防寒防跌倒",
+            "本地民生与家庭生活：停水停电停气、交通管制、学校/幼儿园停课、食品药品安全、医保社保、物价、治安",
+            "英语教师求职：德清县/湖州市/浙江省英语教师招聘公告、报名条件、笔试面试与资格复审时间",
+            "全国计算机技术与软件专业技术资格（水平）考试（软考）：报名时间、缴费、准考证打印、考试时间、成绩查询",
+        ],
+    },
+    "thresholds": {
+        "notify": 60,
+        "silent_start": "23:00",
+        "silent_end": "07:00",
+        "silent_min_level": 85,
+        "daily_brief": "08:00",
+    },
+    "schedule": {
+        "poll_minutes": 10,
+        "search_queries_per_loop": 4,
+    },
+    "filters": {
+        "max_age_days": 30,
+    },
+    "sources": {
+        "nmc_weather": {"enabled": True, "interval": 1800, "title": "德清天气预报（中央气象台）"},
+        "nmc_alarm": {"enabled": True, "interval": 300, "title": "气象灾害预警（德清/湖州/浙江）"},
+        "openmeteo": {"enabled": False, "interval": 3600, "title": "德清天气预报（Open-Meteo 备用）"},
+        "ruankao": {"enabled": True, "interval": 1800, "title": "软考官网公告与考试安排"},
+        "ruankao_signup": {"enabled": True, "interval": 1800, "title": "软考报名平台（浙江考区时间）"},
+        "deqing_gov": {"enabled": True, "interval": 1800, "title": "德清县人民政府公告公示"},
+        "huzhou_hrss": {"enabled": True, "interval": 1800, "title": "湖州市人社局事业单位考录"},
+        "huzhou_gov": {"enabled": True, "interval": 3600, "title": "湖州市人民政府门户"},
+        "chinacdc": {"enabled": True, "interval": 3600, "title": "中国疾控中心健康提示"},
+        "dqnews": {"enabled": True, "interval": 3600, "title": "德清新闻网"},
+        "bing_search": {"enabled": True, "interval": 1800, "title": "Bing 网页搜索线索"},
+        "weibo_hot": {"enabled": True, "interval": 1800, "title": "微博热搜（大众热点）"},
+        "hot_boards": {"enabled": True, "interval": 1800, "title": "大众热榜（百度/头条/抖音）"},
+        "hzhr": {"enabled": True, "interval": 1800, "title": "湖州人才网招聘公告"},
+        "wjw_hz": {"enabled": True, "interval": 3600, "title": "湖州市卫健委（疫苗/门诊/健康）"},
+    },
+    "search_queries": DEFAULT_SEARCH_QUERIES,
+    "notify": {
+        "desktop_popup": True,
+        "sound": True,
+        "popup_seconds": 12,
+        "serverchan_key": "",
+        "webhook_url": "",
+        "email": {
+            "enabled": False,
+            "smtp_host": "smtp.example.com",
+            "smtp_port": 465,
+            "use_ssl": True,
+            "username": "",
+            "password": "",
+            "to": "",
+            "digest_mode": True,
+            "digest_hours": 4,
+            "min_level": 60,
+        },
+    },
+    "web": {"host": "127.0.0.1", "port": 8765, "open_browser": True},
+}
+
+MASK = "********"
+
+
+def deep_merge(base, patch):
+    """把 patch 深度合并进 base（返回新对象，不修改入参）。列表整体替换。"""
+    out = copy.deepcopy(base)
+    if not isinstance(patch, dict):
+        return out
+    for k, v in patch.items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = deep_merge(out[k], v)
+        else:
+            out[k] = copy.deepcopy(v)
+    return out
+
+
+def _normalize(cfg):
+    """修正类型/范围，防止界面误操作把配置弄坏。"""
+    if not isinstance(cfg, dict):
+        cfg = {}
+    cfg = deep_merge(DEFAULT_CONFIG, cfg)
+    # 兼容列表被整体替换为空的情况
+    if not cfg.get("search_queries"):
+        cfg["search_queries"] = list(DEFAULT_SEARCH_QUERIES)
+    llm = cfg["llm"]
+    try:
+        llm["timeout"] = max(10, min(600, int(llm.get("timeout", 120))))
+    except Exception:
+        llm["timeout"] = 120
+    try:
+        llm["batch_size"] = max(1, min(12, int(llm.get("batch_size", 5))))
+    except Exception:
+        llm["batch_size"] = 5
+    try:
+        llm["max_per_loop"] = max(1, min(100, int(llm.get("max_per_loop", 20))))
+    except Exception:
+        llm["max_per_loop"] = 20
+    try:
+        llm["prescreen_min_level"] = max(0, min(100, int(llm.get("prescreen_min_level", 50))))
+    except Exception:
+        llm["prescreen_min_level"] = 50
+    try:
+        llm["daily_budget"] = max(10, min(5000, int(llm.get("daily_budget", 120))))
+    except Exception:
+        llm["daily_budget"] = 120
+    try:
+        llm["max_tokens"] = max(200, min(8000, int(llm.get("max_tokens", 1400))))
+    except Exception:
+        llm["max_tokens"] = 1400
+    try:
+        llm["temperature"] = max(0.0, min(1.5, float(llm.get("temperature", 0.2))))
+    except Exception:
+        llm["temperature"] = 0.2
+    th = cfg["thresholds"]
+    for k in ("notify", "silent_min_level"):
+        try:
+            th[k] = max(0, min(100, int(th.get(k, 60))))
+        except Exception:
+            th[k] = 60
+    try:
+        cfg["schedule"]["poll_minutes"] = max(2, min(240, int(cfg["schedule"].get("poll_minutes", 10))))
+    except Exception:
+        cfg["schedule"]["poll_minutes"] = 10
+    flt = cfg.get("filters")
+    if not isinstance(flt, dict):
+        flt = {"max_age_days": 30}
+        cfg["filters"] = flt
+    try:
+        flt["max_age_days"] = max(1, min(365, int(flt.get("max_age_days", 30))))
+    except Exception:
+        flt["max_age_days"] = 30
+    llm["disable_thinking"] = bool(llm.get("disable_thinking", True))
+    em = (cfg.get("notify") or {}).get("email")
+    if not isinstance(em, dict):
+        em = {}
+        cfg["notify"]["email"] = em
+    if not isinstance(em.get("enabled"), bool):
+        em["enabled"] = False
+    try:
+        em["smtp_port"] = max(1, min(65535, int(em.get("smtp_port") or 465)))
+    except Exception:
+        em["smtp_port"] = 465
+    try:
+        em["digest_hours"] = max(1, min(48, int(em.get("digest_hours") or 4)))
+    except Exception:
+        em["digest_hours"] = 4
+    try:
+        em["min_level"] = max(0, min(100, int(em.get("min_level", th.get("notify", 60)))))
+    except Exception:
+        em["min_level"] = int(th.get("notify", 60))
+    em["digest_mode"] = bool(em.get("digest_mode", True))
+    em["use_ssl"] = bool(em.get("use_ssl", True))
+    try:
+        cfg["schedule"]["search_queries_per_loop"] = max(1, min(10, int(cfg["schedule"].get("search_queries_per_loop", 4))))
+    except Exception:
+        cfg["schedule"]["search_queries_per_loop"] = 4
+    try:
+        cfg["web"]["port"] = max(1024, min(65535, int(cfg["web"].get("port", 8765))))
+    except Exception:
+        cfg["web"]["port"] = 8765
+    if not isinstance(cfg.get("search_queries"), list):
+        cfg["search_queries"] = list(DEFAULT_SEARCH_QUERIES)
+    cfg["search_queries"] = [str(q).strip() for q in cfg["search_queries"] if str(q).strip()]
+    if not cfg["search_queries"]:
+        cfg["search_queries"] = list(DEFAULT_SEARCH_QUERIES)
+    return cfg
+
+
+class Config:
+    """线程安全的配置对象。"""
+
+    def __init__(self, path=CONFIG_PATH):
+        self.path = path
+        self._lock = threading.RLock()
+        self._data = None
+        self.reload()
+
+    def reload(self):
+        with self._lock:
+            raw = {}
+            if os.path.exists(self.path):
+                try:
+                    with open(self.path, "r", encoding="utf-8") as f:
+                        raw = json.load(f)
+                except Exception:
+                    # 配置文件损坏时备份，避免丢失用户手改内容
+                    try:
+                        os.replace(self.path, self.path + ".broken")
+                    except Exception:
+                        pass
+                    raw = {}
+            self._data = _normalize(raw)
+            return copy.deepcopy(self._data)
+
+    def get(self):
+        with self._lock:
+            return copy.deepcopy(self._data)
+
+    def save(self):
+        with self._lock:
+            data = json.dumps(self._data, ensure_ascii=False, indent=2)
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            tmp = self.path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(data)
+            os.replace(tmp, self.path)
+
+    def update(self, patch):
+        """深度合并更新配置；api_key 传空字符串或 MASK 时不覆盖原值。"""
+        with self._lock:
+            patch = copy.deepcopy(patch or {})
+            if isinstance(patch, dict):
+                if patch.get("api_key", None) in ("", MASK):
+                    patch.pop("api_key", None)
+                if "api_key_configured" in patch or "api_key_hint" in patch:
+                    patch.pop("api_key_configured", None)
+                    patch.pop("api_key_hint", None)
+                if isinstance(patch.get("notify"), dict):
+                    n = patch["notify"]
+                    if n.get("clear_serverchan"):
+                        self._data["notify"]["serverchan_key"] = ""
+                    for k in ("clear_serverchan", "serverchan_configured", "serverchan_key",
+                              "password_configured"):
+                        if k in n and (k in ("clear_serverchan", "serverchan_configured",
+                                             "password_configured") or n.get(k) in ("", MASK)):
+                            n.pop(k, None)
+                    em = n.get("email")
+                    if isinstance(em, dict):
+                        if em.get("password") in ("", MASK):
+                            em.pop("password", None)
+                        em.pop("password_configured", None)
+                        em.pop("clear_password", None)
+                if isinstance(patch.get("llm"), dict) and patch["llm"].get("api_key_clear"):
+                    self._data["api_key"] = ""
+                    patch["llm"].pop("api_key_clear", None)
+            self._data = _normalize(deep_merge(self._data, patch))
+            self.save()
+            return copy.deepcopy(self._data)
+
+    def public(self):
+        """返回给前端的安全视图：隐藏密钥明文。"""
+        with self._lock:
+            d = copy.deepcopy(self._data)
+        key = d.get("api_key", "")
+        d["api_key"] = MASK if key else ""
+        d["api_key_configured"] = bool(key)
+        d["api_key_hint"] = (key[:3] + "…" + key[-2:]) if len(key) > 8 else ("已配置" if key else "")
+        sc = d["notify"].get("serverchan_key", "")
+        d["notify"]["serverchan_key"] = MASK if sc else ""
+        d["notify"]["serverchan_configured"] = bool(sc)
+        em = d["notify"].get("email", {})
+        if em.get("password"):
+            em["password"] = MASK
+        em["password_configured"] = bool(self._data["notify"].get("email", {}).get("password"))
+        return d
+
+    def plain(self):
+        with self._lock:
+            return copy.deepcopy(self._data)

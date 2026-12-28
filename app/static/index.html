@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>家庭重要信息预警助手 · 德清</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <div class="brand">
+    <div class="logo">⚠</div>
+    <div>
+      <h1>家庭重要信息预警助手</h1>
+      <p class="sub">德清县 · 2 位 80 岁老人 · 2 位 4 岁以下孩子 · 英语教师求职 · 软考 · 24 小时值守</p>
+    </div>
+  </div>
+  <div class="top-status" id="topStatus">
+    <span class="pill" id="pillRun">● 启动中…</span>
+    <span class="pill" id="pillLlm">模型：—</span>
+    <span class="pill" id="pillHeart">心跳：—</span>
+  </div>
+</header>
+
+<nav class="tabs" id="tabs">
+  <button data-tab="alerts" class="active">提醒 <span class="badge" id="unreadBadge">0</span></button>
+  <button data-tab="calendar">日历与倒计时</button>
+  <button data-tab="settings">设置</button>
+  <button data-tab="system">系统状态</button>
+</nav>
+
+<main>
+  <!-- ============ 提醒 ============ -->
+  <section id="tab-alerts">
+    <div class="toolbar">
+      <div class="filters" id="alertFilters">
+        <button data-filter="important" class="active">重要提醒</button>
+        <button data-filter="actionable">可行动</button>
+        <button data-filter="unread">仅未读</button>
+        <button data-filter="all">全部已分析</button>
+      </div>
+      <div class="actions">
+        <span id="refreshing" class="muted"></span>
+        <button id="btnRunNow" class="primary">立即检查</button>
+        <button id="btnReadAll">全部标为已读</button>
+      </div>
+    </div>
+    <p class="notice" id="llmNotice"></p>
+    <div id="alertsList" class="cards"></div>
+    <div id="alertsEmpty" class="empty hidden">暂无提醒。点击“立即检查”抓取最新信息。</div>
+  </section>
+
+  <!-- ============ 日历 ============ -->
+  <section id="tab-calendar" class="hidden">
+    <div class="panel">
+      <h2>重要日程与倒计时</h2>
+      <p class="hint">软考报名/考试、教师招聘报名/笔试/面试等重要日期可以加在这里。会在 30/14/7/3/1/0 天前提醒（可在每行自定义提醒天数）。</p>
+      <div id="eventsList" class="events"></div>
+    </div>
+    <div class="panel">
+      <h2>添加日程</h2>
+      <form id="eventForm" class="grid-form">
+        <label>标题 <input id="ev_title" placeholder="例如：软考（浙江）报名截止" maxlength="120"></label>
+        <label>日期 <input id="ev_date" type="date"></label>
+        <label>时间（可选） <input id="ev_time" type="time"></label>
+        <label>提醒天数 <input id="ev_remind" value="30,14,7,3,1,0"></label>
+        <label class="span2">备注 <input id="ev_note" placeholder="例如：报名平台 bm.ruankao.org.cn" maxlength="300"></label>
+        <div class="span2"><button type="submit" class="primary">添加日程</button></div>
+      </form>
+    </div>
+  </section>
+
+  <!-- ============ 设置 ============ -->
+  <section id="tab-settings" class="hidden">
+    <form id="settingsForm">
+      <div class="panel">
+        <h2>模型与 API Key</h2>
+        <div class="grid-form">
+          <label class="span2">API Key
+            <input type="password" id="api_key" autocomplete="off" placeholder="输入后点“保存设置”">
+            <span class="hint" id="apiKeyHint"></span>
+          </label>
+          <label class="span2">模型接口地址（OpenAI 兼容 base_url）
+            <input id="base_url" placeholder="http://127.0.0.1:8080/v1">
+          </label>
+          <label>模型名称
+            <input id="model" placeholder="qwen4-35b-a3b-ud-iq4_xs">
+          </label>
+          <label>单次分析最多条数
+            <input id="max_per_loop" type="number" min="1" max="100">
+          </label>
+          <label>模型超时（秒）
+            <input id="timeout" type="number" min="10" max="600">
+          </label>
+          <label>每批条数
+            <input id="batch_size" type="number" min="1" max="12">
+          </label>
+          <label>预筛门槛（规则评分低于此分不调用模型）
+            <input id="prescreen_min_level" type="number" min="0" max="100">
+          </label>
+          <label>每日模型分析上限（条，防算力浪费）
+            <input id="daily_budget" type="number" min="10" max="5000">
+          </label>
+          <label class="inline span2"><input type="checkbox" id="verify_ssl"> 校验 HTTPS 证书（IP 访问/自签证书请保持不勾选）</label>
+          <label class="inline span2"><input type="checkbox" id="llm_enabled"> 启用模型分析（关闭或没有 Key 时自动降级为规则引擎）</label>
+          <label class="inline span2"><input type="checkbox" id="disable_thinking"> 关闭模型思考过程（推荐：更快、JSON 不易被截断）</label>
+        </div>
+        <p class="hint">先用本地规则给每条信息打分预筛：低于“预筛门槛”（默认 50 分）的条目直接规则归档，不调用大模型（分析方式显示“规则预筛”）；只有达到门槛的重点候选才交给模型，并受“每轮上限/每日上限”约束。微博/热榜类本身已按关键词严格过滤，门槛为 25 分。把“预筛门槛”设为 0 表示全部送模型。</p>
+        <div class="row-actions">
+          <button type="button" id="btnTestLlm">测试模型连接</button>
+          <button type="button" id="btnReanalyze">用模型重新分析最近 7 天</button>
+          <span id="testLlmMsg" class="muted"></span>
+          <span id="reanalyzeMsg" class="muted"></span>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>提醒阈值与值守时间</h2>
+        <div class="grid-form">
+          <label>提醒阈值（0-100，达到才弹窗）
+            <input id="notify_threshold" type="number" min="0" max="100">
+          </label>
+          <label>轮询间隔（分钟）
+            <input id="poll_minutes" type="number" min="2" max="240">
+          </label>
+          <label>静默开始
+            <input id="silent_start" type="time">
+          </label>
+          <label>静默结束
+            <input id="silent_end" type="time">
+          </label>
+          <label>静默时段仍提醒的最低分
+            <input id="silent_min_level" type="number" min="0" max="100">
+          </label>
+          <label>每日早间简报时间
+            <input id="daily_brief" type="time">
+          </label>
+          <label>每轮搜索关键词数量
+            <input id="search_queries_per_loop" type="number" min="1" max="10">
+          </label>
+          <label>信息时效：只保留最近 N 天发布的信息
+            <input id="max_age_days" type="number" min="1" max="365">
+          </label>
+        </div>
+        <p class="hint">气象预警每 5 分钟检查一次；其余信息源按“轮询间隔”检查。静默时段内低于“仍提醒最低分”的提醒会汇总到早间简报。软考、疾控、政务公告等超过 N 天的信息会被直接过滤，模型也会把已过期/已结束的信息评为低分。</p>
+      </div>
+
+      <div class="panel">
+        <h2>通知渠道</h2>
+        <div class="grid-form">
+          <label class="inline span2"><input type="checkbox" id="desktop_popup"> 桌面置顶弹窗提醒（本机）</label>
+          <label class="inline span2"><input type="checkbox" id="sound"> 弹窗提示音</label>
+          <label>弹窗显示秒数
+            <input id="popup_seconds" type="number" min="3" max="120">
+          </label>
+          <label>Server酱 SendKey（可选）
+            <input id="serverchan_key" autocomplete="off" placeholder="留空表示不修改/不使用">
+          </label>
+          <label class="span2">通用 Webhook 地址（可选，POST JSON）
+            <input id="webhook_url" placeholder="https://example.com/hook">
+          </label>
+          <label class="inline span2"><input type="checkbox" id="email_enabled"> 启用邮件通知</label>
+          <label>SMTP 服务器
+            <input id="smtp_host" placeholder="smtp.qq.com">
+          </label>
+          <label>SMTP 端口
+            <input id="smtp_port" type="number" placeholder="465">
+          </label>
+          <label>邮箱账号
+            <input id="smtp_user" autocomplete="off">
+          </label>
+          <label>邮箱授权码/密码
+            <input id="smtp_pass" type="password" autocomplete="off" placeholder="留空表示不修改">
+          </label>
+          <label>收件人（多个用逗号分隔）
+            <input id="email_to">
+          </label>
+          <label class="inline"><input type="checkbox" id="email_ssl"> 使用 SSL（465 端口一般勾选）</label>
+          <label class="inline span2"><input type="checkbox" id="email_digest_mode"> 汇总模式：仅在有新的重点信息时，每 N 小时发送一封摘要邮件（推荐）</label>
+          <label>邮件汇总间隔（小时）
+            <input id="email_digest_hours" type="number" min="1" max="48">
+          </label>
+          <label>邮件重点阈值（分数，达到才写进摘要）
+            <input id="email_min_level" type="number" min="0" max="100">
+          </label>
+        </div>
+        <p class="hint">QQ 邮箱：先在 QQ 邮箱“设置 → 账户 → POP3/IMAP/SMTP 服务”开启 SMTP 并生成“授权码”，把授权码填到上面的“邮箱授权码/密码”。汇总模式下每条提醒不单独发邮件，由后台每 4 小时把新增重点合并成一封邮件；没有新的重点信息就不发。</p>
+        <div class="row-actions">
+          <button type="button" id="btnTestNotify">发送测试通知</button>
+          <span id="testNotifyMsg" class="muted"></span>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>家庭画像</h2>
+        <div class="grid-form">
+          <label>居住地
+            <input id="location">
+          </label>
+          <label class="inline"><input type="checkbox" id="has_car"> 家中有车（经常开车）</label>
+          <label class="span2">家庭成员（每行：角色 | 人数 | 年龄 | 说明）
+            <textarea id="family" rows="5"></textarea>
+          </label>
+          <label class="span2">重点关注事项（每行一条）
+            <textarea id="concerns" rows="7"></textarea>
+          </label>
+        </div>
+        <p class="hint">这些内容会写入给模型的提示词，决定“什么对你重要”和行动建议。修改后立即生效。</p>
+      </div>
+
+      <div class="panel">
+        <h2>信息源与搜索关键词</h2>
+        <div id="sourceToggles" class="source-toggles"></div>
+        <label class="block">搜索关键词（每行一条，用于 Bing 网页搜索线索，轮换抓取）
+          <textarea id="search_queries" rows="7"></textarea>
+        </label>
+      </div>
+
+      <div class="save-bar">
+        <button type="submit" class="primary">保存设置</button>
+        <span id="saveMsg" class="muted"></span>
+      </div>
+    </form>
+
+    <div class="panel">
+      <h2>手动分析测试</h2>
+      <p class="hint">粘贴任意一段新闻/公告，看看模型如何判断它对这个家庭是否重要、该采取什么行动。</p>
+      <form id="manualForm">
+        <label class="block">标题（可选）<input id="manual_title" placeholder="例如：德清县气象台发布暴雨橙色预警"></label>
+        <label class="block">正文/摘要<textarea id="manual_text" rows="4" placeholder="粘贴信息正文…"></textarea></label>
+        <div class="row-actions">
+          <button type="submit" class="primary">分析</button>
+          <span id="manualMsg" class="muted"></span>
+        </div>
+      </form>
+      <div id="manualResult" class="manual-result hidden"></div>
+    </div>
+  </section>
+
+  <!-- ============ 系统状态 ============ -->
+  <section id="tab-system" class="hidden">
+    <div class="panel">
+      <h2>值守概览</h2>
+      <div id="sysOverview" class="kv"></div>
+    </div>
+    <div class="panel">
+      <h2>信息源状态</h2>
+      <div class="table-wrap"><table class="table">
+        <thead><tr><th>信息源</th><th>启用</th><th>最近运行</th><th>最近成功</th><th>抓取/新增</th><th>耗时</th><th>错误</th></tr></thead>
+        <tbody id="sourcesTable"></tbody>
+      </table></div>
+    </div>
+    <div class="panel">
+      <h2>最近通知记录</h2>
+      <div class="table-wrap"><table class="table">
+        <thead><tr><th>时间</th><th>渠道</th><th>结果</th><th>标题</th><th>错误</th></tr></thead>
+        <tbody id="notifTable"></tbody>
+      </table></div>
+    </div>
+    <div class="panel">
+      <h2>最近运行记录</h2>
+      <div class="table-wrap"><table class="table">
+        <thead><tr><th>开始</th><th>结束</th><th>新增条目</th><th>新增提醒</th><th>模型</th><th>备注</th></tr></thead>
+        <tbody id="runsTable"></tbody>
+      </table></div>
+    </div>
+  </section>
+</main>
+
+<div id="toast" class="toast hidden"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

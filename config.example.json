@@ -1,0 +1,185 @@
+{
+  "api_key": "",
+  "llm": {
+    "base_url": "http://127.0.0.1:8080/v1",
+    "model": "qwen4-35b-a3b-ud-iq4_xs",
+    "verify_ssl": false,
+    "timeout": 120,
+    "temperature": 0.2,
+    "max_tokens": 2600,
+    "disable_thinking": true,
+    "batch_size": 5,
+    "max_per_loop": 20,
+    "prescreen_min_level": 50,
+    "daily_budget": 120,
+    "enabled": true
+  },
+  "profile": {
+    "location": "示例省·示例市·示例县",
+    "family": [
+      {
+        "role": "老人",
+        "count": 2,
+        "age": "约80岁",
+        "note": "高龄，重点关注心脑血管、呼吸道感染、跌倒、极端天气防护与就医"
+      },
+      {
+        "role": "儿童",
+        "count": 2,
+        "age": "4岁以下",
+        "note": "幼儿，重点关注发热与用药安全、传染病、疫苗、看护与出行安全"
+      },
+      {
+        "role": "父母（本人）",
+        "count": 2,
+        "age": "成年人",
+        "note": "需要通勤、开车，负责照护老人小孩及采购药品物资"
+      }
+    ],
+    "has_car": true,
+    "concerns": [
+      "突发公共卫生事件与传染病（如新冠、流感、手足口病、诺如病毒）：儿童退热药（对乙酰氨基酚/布洛芬混悬液）、口罩、消毒用品、老人重症防护、疫苗接种",
+      "极端天气（暴雨、台风、高温、寒潮、暴雪、大风、冰雹、雷电）：出行安全（开车避开低洼路段、隧道、下穿立交、地下车库，不涉水）、停水停电停气、老人小孩防暑防寒防跌倒",
+      "本地民生与家庭生活：停水停电停气、交通管制、学校/幼儿园停课、食品药品安全、医保社保、物价、治安",
+      "英语教师求职：德清县/湖州市/浙江省英语教师招聘公告、报名条件、笔试面试与资格复审时间",
+      "全国计算机技术与软件专业技术资格（水平）考试（软考）：报名时间、缴费、准考证打印、考试时间、成绩查询"
+    ]
+  },
+  "thresholds": {
+    "notify": 60,
+    "silent_start": "23:00",
+    "silent_end": "07:00",
+    "silent_min_level": 85,
+    "daily_brief": "08:00"
+  },
+  "schedule": {
+    "poll_minutes": 10,
+    "search_queries_per_loop": 4
+  },
+  "filters": {
+    "max_age_days": 30
+  },
+  "sources": {
+    "nmc_weather": {
+      "enabled": true,
+      "interval": 1800,
+      "title": "德清天气预报（中央气象台）"
+    },
+    "nmc_alarm": {
+      "enabled": true,
+      "interval": 300,
+      "title": "气象灾害预警（德清/湖州/浙江）"
+    },
+    "openmeteo": {
+      "enabled": false,
+      "interval": 3600,
+      "title": "德清天气预报（Open-Meteo 备用）"
+    },
+    "ruankao": {
+      "enabled": true,
+      "interval": 1800,
+      "title": "软考官网公告与考试安排"
+    },
+    "ruankao_signup": {
+      "enabled": true,
+      "interval": 1800,
+      "title": "软考报名平台（浙江考区时间）"
+    },
+    "deqing_gov": {
+      "enabled": true,
+      "interval": 1800,
+      "title": "德清县人民政府公告公示"
+    },
+    "huzhou_hrss": {
+      "enabled": true,
+      "interval": 1800,
+      "title": "湖州市人社局事业单位考录"
+    },
+    "huzhou_gov": {
+      "enabled": true,
+      "interval": 3600,
+      "title": "湖州市人民政府门户"
+    },
+    "chinacdc": {
+      "enabled": true,
+      "interval": 3600,
+      "title": "中国疾控中心健康提示"
+    },
+    "dqnews": {
+      "enabled": true,
+      "interval": 3600,
+      "title": "德清新闻网"
+    },
+    "bing_search": {
+      "enabled": true,
+      "interval": 1800,
+      "title": "Bing 网页搜索线索"
+    },
+    "weibo_hot": {
+      "enabled": true,
+      "interval": 1800,
+      "title": "微博热搜（大众热点）"
+    },
+    "hot_boards": {
+      "enabled": true,
+      "interval": 1800,
+      "title": "大众热榜（百度/头条/抖音）"
+    },
+    "hzhr": {
+      "enabled": true,
+      "interval": 1800,
+      "title": "湖州人才网招聘公告"
+    },
+    "wjw_hz": {
+      "enabled": true,
+      "interval": 3600,
+      "title": "湖州市卫健委（疫苗/门诊/健康）"
+    }
+  },
+  "search_queries": [
+    "德清 暴雨 预警",
+    "德清 台风 预警",
+    "德清 停水 停电 通知",
+    "德清 停气 燃气 通知",
+    "德清 道路 封道 施工 绕行",
+    "德清 公交 线路 调整",
+    "德清 医院 停诊 疫苗 接种",
+    "德清 学校 开学 放假 调课",
+    "德清 天气 预警",
+    "湖州 暴雨 台风 预警",
+    "湖州 气象 预警",
+    "浙江 流感 疫情 预警",
+    "浙江疾控 健康提示",
+    "软考 报名 时间 浙江",
+    "浙江 软考 2027",
+    "德清 教师 招聘 公告",
+    "德清 教育局 教师 招聘",
+    "湖州 教师 招聘 公告",
+    "湖州 事业单位 招聘 公告",
+    "浙江 英语教师 招聘"
+  ],
+  "notify": {
+    "desktop_popup": true,
+    "sound": true,
+    "popup_seconds": 12,
+    "serverchan_key": "",
+    "webhook_url": "",
+    "email": {
+      "enabled": false,
+      "smtp_host": "smtp.example.com",
+      "smtp_port": 465,
+      "use_ssl": true,
+      "username": "",
+      "password": "",
+      "to": "",
+      "digest_mode": true,
+      "digest_hours": 4,
+      "min_level": 60
+    }
+  },
+  "web": {
+    "host": "127.0.0.1",
+    "port": 8765,
+    "open_browser": true
+  }
+}
