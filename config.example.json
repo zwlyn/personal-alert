@@ -54,7 +54,9 @@
   },
   "schedule": {
     "poll_minutes": 10,
-    "search_queries_per_loop": 4
+    "search_queries_per_loop": 4,
+    "pause_analyze_start": "23:00",
+    "pause_analyze_end": "08:10"
   },
   "filters": {
     "max_age_days": 30
