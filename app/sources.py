@@ -1064,6 +1064,14 @@ def _so_search(query, timeout=15):
         link = html_mod.unescape((md or hr).group(1)) if (md or hr) else ""
         if link.startswith("/"):
             link = "https://www.so.com" + link
+        try:
+            lhost = urlparse(link).netloc.lower()
+        except Exception:
+            continue
+        # 不要 360 自家 AI 摘要页/问答页和在线问卷（不是可核验的新闻原文）
+        if lhost == "so.com" or lhost.endswith(".so.com") or lhost in (
+                "wjx.cn", "www.wjx.cn", "wenjuan.com", "www.wenjuan.com", "jinshuju.net"):
+            continue
         title = clean_text(head[m.end():end if end > 0 else len(head)])
         rest = clean_text(blk[end + 5:end + 5 + 2500]) if end > 0 else ""
         pub = ""

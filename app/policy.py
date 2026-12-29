@@ -14,7 +14,7 @@ VISIBLE = PUSH | {"TRACK", "DIGEST"}
 STRUCTURED_SOURCES = {"nmc_alarm", "nmc_weather", "openmeteo", "ruankao_signup"}
 HOT_SOURCES = {"hot_boards", "weibo_hot"}
 TRUSTED_DOMAINS = ("gov.cn", "edu.cn", "nmc.cn", "chinacdc.cn", "ruankao.org.cn",
-                   "dqnews.com.cn", "hzhr.com")
+                   "dqnews.com.cn", "dqnews.zjol.com.cn", "hzhr.com")
 # These sources can support verified knowledge digests, not actionable official instructions.
 KNOWLEDGE_DOMAINS = ("news.cn", "xinhuanet.com", "people.com.cn", "cctv.com", "chinanews.com.cn",
                      "ithome.com", "sspai.com",

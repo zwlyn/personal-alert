@@ -44,6 +44,22 @@ class WebSearchTest(unittest.TestCase):
             out = sources._web_search("德清 羽毛球 比赛 报名")
         self.assertEqual([r["link"] for r in out], ["https://a.cn/x", "https://b.cn/y"])
 
+    def test_so_search_skips_so_com_ai_pages(self):
+        html = ('<h3 class="res-title"><a href="/link?m=z" data-mdurl="https://ai.so.com/search/so123">德清停电通知</a></h3>'
+                '<div class="res-desc">2026年12月29日 - 莫干山镇停电。</div>'
+                '<h3 class="res-title"><a href="/link?m=y" data-mdurl="https://dqnews.zjol.com.cn/dqnews/system/2026/12/28/035.shtml">德清公交线路调整通知</a></h3>'
+                '<div class="res-desc">2026年12月28日 - 德清公交线路调整。</div>')
+        resp = mock.Mock(ok=True, status=200, text=html, error="")
+        with mock.patch.object(sources.http, "fetch", return_value=resp):
+            rs = sources._so_search("德清 停电 通知")
+        self.assertEqual(len(rs), 1)
+        self.assertIn("dqnews.zjol.com.cn", rs[0]["link"])
+
+    def test_zjol_dqnews_subdomain_trusted(self):
+        from app import policy
+        self.assertTrue(policy.trust_url("https://dqnews.zjol.com.cn/dqnews/system/2026/12/28/035.shtml"))
+        self.assertFalse(policy.trust_url("https://evil.zjol.com.cn/x"))
+
     def test_web_search_all_fail_raises(self):
         with mock.patch.object(sources, "_bing_rss", side_effect=RuntimeError("x")), \
              mock.patch.object(sources, "_so_search", side_effect=RuntimeError("y")):

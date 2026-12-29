@@ -136,6 +136,11 @@
       "enabled": true,
       "interval": 3600,
       "title": "湖州市卫健委（疫苗/门诊/健康）"
+    },
+    "news_rss": {
+      "enabled": true,
+      "interval": 1800,
+      "title": "全国/国际新闻与政策资讯"
     }
   },
   "search_queries": [
@@ -179,8 +184,10 @@
       "min_level": 60,
       "knowledge_enabled": true,
       "knowledge_time": "18:00",
-      "knowledge_limit": 5,
-      "urgent_immediate": true
+      "knowledge_limit": 10,
+      "urgent_immediate": true,
+      "knowledge_batch": 8,
+      "knowledge_interval_hours": 3
     }
   },
   "web": {
