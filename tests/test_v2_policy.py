@@ -161,3 +161,36 @@ class PersistTests(unittest.TestCase):
         self.assertNotEqual(a["event_key"],b["event_key"]);self.assertEqual(b["duplicate_of"],0)
 
 if __name__=="__main__": unittest.main()
+
+class WeatherRuleTests(unittest.TestCase):
+    """达到提醒阈值的天气预报应进入提醒，而不是只留在看板。"""
+
+    def _wx(self, level):
+        return {"id": "w1", "source": "nmc_weather", "title": "德清天气提醒 01-01：晴，-4~8℃",
+                "summary": "", "rule_level": level, "url": "https://www.nmc.cn/x",
+                "payload": {"event_date": (TODAY + timedelta(days=2)).isoformat()}}
+
+    def test_threshold_weather_becomes_notice(self):
+        r = policy.rule_result(self._wx(64), {"why": ""}, CFG, TODAY)
+        self.assertEqual(r["decision"], "NOTICE")
+        self.assertEqual(r["urgency"], "天气提醒")
+        self.assertTrue(r["event_key"])
+
+    def test_mild_weather_stays_digest(self):
+        r = policy.rule_result(self._wx(48), {"why": ""}, CFG, TODAY)
+        self.assertEqual(r["decision"], "DIGEST")
+        self.assertEqual(r["event_key"], "")
+
+    def test_colder_update_is_a_new_alert(self):
+        a = policy.rule_result(self._wx(64), {"why": ""}, CFG, TODAY)
+        b = policy.rule_result(self._wx(80), {"why": ""}, CFG, TODAY)
+        self.assertEqual(a["event_key"], b["event_key"])
+        self.assertNotEqual(a["event_revision"], b["event_revision"])
+        prev = dict(a, extra={"event": a["event"]})
+        self.assertFalse(policy.duplicate_candidate(b, prev))
+
+    def test_same_forecast_is_deduplicated(self):
+        a = policy.rule_result(self._wx(64), {"why": ""}, CFG, TODAY)
+        b = policy.rule_result(self._wx(64), {"why": ""}, CFG, TODAY)
+        prev = dict(a, extra={"event": a["event"]})
+        self.assertTrue(policy.duplicate_candidate(b, prev))

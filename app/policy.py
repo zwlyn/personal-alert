@@ -165,11 +165,21 @@ def rule_result(item, base, cfg, today=None):
         event_date = _date(p.get("event_date"))
         if event_date and event_date < today:
             return _result(base, "IGNORE", reason="预报日期已过去")
-        # Ordinary snapshots belong on the latest-weather dashboard, not repeated pushes.
-        decision = "TRACK" if event_date and int(item.get("rule_level") or 0)>=75 else "DIGEST"
-        return _result(base, decision, reason="较高风险天气预测持续跟踪" if decision=="TRACK" else "天气预报供出行安排参考，不作为独立重复预警",
-                       event=dict(kind="天气预报",subject="德清天气",region="德清",
-                                  period=str(event_date or today),phase="预报"), key="")
+        # Ordinary snapshots belong on the latest-weather dashboard; only forecasts that
+        # reach the rule threshold (e.g. -4C icy roads) become a repeatable reminder.
+        rule_level = int(item.get("rule_level") or 0)
+        event = dict(kind="天气预报", subject="德清天气", region="德清",
+                     period=str(event_date or today), phase="预报")
+        if rule_level >= 60:
+            event["severity"] = 3 if rule_level >= 85 else (2 if rule_level >= 75 else 1)
+            out = _result(base, "NOTICE",
+                          reason="达到提醒阈值的天气预报，请提前安排防寒防滑与出行",
+                          event=event, key=_identity(event, item),
+                          evidence=str(item.get("title") or "")[:200])
+            out["urgency"] = "天气提醒"
+            return out
+        return _result(base, "DIGEST", reason="天气预报供出行安排参考，不作为独立重复预警",
+                       event=event, key="")
     if source == "ruankao_signup":
         windows = [w for w in p.get("windows", []) if isinstance(w,(list,tuple)) and len(w)==2]
         def dt(v):
