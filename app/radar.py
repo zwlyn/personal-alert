@@ -14,9 +14,9 @@ DEFAULT_INTERESTS = [
     "教育、育儿、健康与安全方面可靠的新证据",
     "有实质影响的政策、科技与社会变化（不是泛娱乐或日常争议）",
 ]
-DEFAULTS = {"enabled": True, "per_board": 35, "triage_batch": 20,
-            "triage_daily": 180, "search_daily": 24, "search_per_loop": 2,
-            "run_minutes": 10, "interests": DEFAULT_INTERESTS}
+DEFAULTS = {"enabled": True, "per_board": 15, "triage_batch": 8,
+            "triage_daily": 180, "triage_per_hour": 8, "search_daily": 24,
+            "search_per_loop": 2, "run_minutes": 10, "interests": DEFAULT_INTERESTS}
 
 
 def config(cfg):
@@ -114,12 +114,12 @@ def triage(cfg, rows):
     return out or None
 
 
-def _counter(db, name, now):
-    return int(db.get_kv("radar:" + name + ":" + now.strftime("%Y-%m-%d"), "0") or 0)
+def _counter(db, name, now, fmt="%Y-%m-%d"):
+    return int(db.get_kv("radar:" + name + ":" + now.strftime(fmt), "0") or 0)
 
 
-def _consume(db, name, n, now):
-    db.incr_kv("radar:" + name + ":" + now.strftime("%Y-%m-%d"), n)
+def _consume(db, name, n, now, fmt="%Y-%m-%d"):
+    db.incr_kv("radar:" + name + ":" + now.strftime(fmt), n)
 
 
 def run(db, cfg, now=None):
@@ -128,6 +128,10 @@ def run(db, cfg, now=None):
     db.sync_hot_outcomes(now)
     # Triage, search, and conventional final analyses have independent budgets.
     remaining = bounded(cfg,"triage_daily",1,1000) - _counter(db,"triage",now)
+    # 按小时分摊，避免每日额度在上午一次烧光
+    hour_fmt = "%Y-%m-%d-%H"
+    hour_left = bounded(cfg,"triage_per_hour",1,60) - _counter(db,"triage_hour",now,hour_fmt)
+    remaining = min(remaining, hour_left)
     rows = db.hot_candidates("new", now, limit=600)
     # Independently reserve unknown-interest topics even if the prioritized queue is crowded.
     extra=db.hot_candidates("new",now,limit=60,only_explore=True)
@@ -136,6 +140,7 @@ def run(db, cfg, now=None):
     picked = choose(rows, min(remaining, bounded(cfg,"triage_batch",1,30))) if rows and remaining>0 else []
     if picked:
         _consume(db,"triage",len(picked),now)
+        _consume(db,"triage_hour",len(picked),now,hour_fmt)
         results = triage(cfg,picked)
         if results is not None:
             for r in picked:

@@ -186,6 +186,6 @@ journalctl -u personal-alert -n 100 --no-pager
 2. **有预算的价值发现**：最多每 10 分钟一批 20 条、每天 180 条，独立于原来的模型分析额度；优先潜在价值，约 25% 探索未命中提示词的主题。模型仅输出 SEARCH 或 IGNORE，不发送提醒。模型异常/漏项有界延迟重试；夜间暂停分析时仅累计线索。默认每天最多 24 个热点检索、每轮最多 2 个。
 3. **主动查原文**：以公开热点标题查询 Bing RSS（不发送用户画像给搜索引擎），只让近期、有限数量的可信详情链接进入 V2 正文核验。摘要、热度、搜索命中以及媒体报道本身不作紧急提醒的证据；必须核对是同一事件。权威办理/预警来源才支持 ALERT/NOTICE，技术发布及可信媒体只适合 DIGEST/跟踪等非即时信息。未核实/未来事项最多进行第二次搜索，不能凭空补全。搜索结果与常规 Bing 使用同一规范 URL id。
 4. **邮件分流**：原即时/每 N 小时重点汇总设置保留。汇总模式默认高风险预警及今天/明天开始或截止的已确认事项可以提前发送（可关闭）。新增每天默认 18:00 的精选邮件，每封最多 5 条、有新增才发送；已核实、有认知或个人价值且无需行动的 DIGEST 才入选，普通天气/重复/过期条目排除。发送失败不标记为已送达，10 分钟后重试。无需点击反馈，也不读取邮箱。
-5. **诊断与调整**：设置页有热点开关、个人探索兴趣、精选邮件时间/条数及临期邮件优先开关；系统状态展示热点处理阶段。JSON 配置 `policy.hot_radar` 可进一步调整 `per_board`、`triage_batch`、`triage_daily`、`search_daily`、`search_per_loop`、`run_minutes`；`notify.email` 的 `knowledge_enabled`、`knowledge_time`、`knowledge_limit`、`urgent_immediate` 控制邮件分流。
+5. **诊断与调整**：设置页有热点开关、个人探索兴趣、精选邮件时间/条数及临期邮件优先开关；系统状态展示热点处理阶段。JSON 配置 `policy.hot_radar` 可进一步调整 `per_board`、`triage_batch`、`triage_daily`、`triage_per_hour`、`search_daily`、`search_per_loop`、`run_minutes`；`notify.email` 的 `knowledge_enabled`、`knowledge_time`、`knowledge_limit`、`urgent_immediate` 控制邮件分流。
 
 本版使用离线模拟源、模型与邮件回归测试（包括试乘票、模型发布、跨榜单重复、失败重试）。未验证四大平台接口、Bing RSS、真实本地模型与 SMTP 的线上可达性和召回准确率。对不在可信域名列表、没有可靠发布日期或无法提取正文的线索保持待核实，不编造消息。标准库方案不能完整解析所有 JS 渲染、公众号、附件和 PDF；热榜语义改写通过后续事件键聚合，不保证所有近义标题都在搜索前合并。
