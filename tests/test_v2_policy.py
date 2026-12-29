@@ -128,6 +128,14 @@ class PersistTests(unittest.TestCase):
         self.db.save_alert({"item_id":"old","level":99,"title":"legacy"})
         self.assertFalse(self.db.alerts_to_notify(0,v2=True))
         self.assertEqual(len(self.db.alerts_to_notify(0)),1)
+    def test_brief_recap_includes_already_notified_notice(self):
+        a=self.store(item()); self.db.mark_alert_notified(a["id"])
+        self.db.save_alert({"item_id":"wx1","source":"nmc_weather","category":"天气预报",
+                            "title":"德清天气提醒 01-01：晴，-4~8℃","level":72,"decision":"NOTICE","event_key":"k1"})
+        since=(datetime.now()-timedelta(hours=24)).strftime("%Y-%m-%d %H:%M:%S")
+        rows=self.db.v2_brief_items(since=since)
+        self.assertEqual(rows[0]["id"],a["id"]); self.assertEqual(rows[0]["decision"],"NOTICE")
+        self.assertTrue(any(r["source"]=="nmc_weather" for r in rows))
     def test_digest_not_pushed(self):
         a=self.store(item(),raw(decision="DIGEST",actions=[]))
         self.assertFalse(self.db.alerts_to_notify(0,v2=True))

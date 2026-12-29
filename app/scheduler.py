@@ -726,7 +726,7 @@ class Scheduler(threading.Thread):
         v2 = policy.enabled(cfg)
         em=((cfg.get("notify") or {}).get("email") or {})
         separate_knowledge=bool(em.get("enabled") and em.get("knowledge_enabled",True) and em.get("smtp_host") and em.get("to") and em.get("password"))
-        recent = self.db.v2_brief_items(exclude_knowledge=separate_knowledge) if v2 else self.db.recent_alerts_since(since, min_level=threshold)
+        recent = self.db.v2_brief_items(exclude_knowledge=separate_knowledge, since=since) if v2 else self.db.recent_alerts_since(since, min_level=threshold)
         # 去重（按 item_id）
         seen = set()
         items = []
@@ -788,7 +788,8 @@ class Scheduler(threading.Thread):
         title = "早安简报 %s：%d 条重要提醒" % (today, len(items))
 
         # 推送到各通知渠道
-        delivery = self.notifier.dispatch(title, body, level=55, ref="brief:" + today, cfg=cfg, source="daily_brief")
+        delivery = self.notifier.dispatch(title, body, level=55, ref="brief:" + today, cfg=cfg, source="daily_brief",
+                                          force_email=True)  # 早安简报固定每天一封邮件，不受 digest_mode 抑制
         # 写入看板（一条简报卡片）
         try:
             self.db.save_alert({

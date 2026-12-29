@@ -479,7 +479,14 @@ class DB:
             "SELECT * FROM alerts WHERE notified=0 AND level>=? AND COALESCE(duplicate_of,0)=0 "
             "ORDER BY level DESC, id ASC LIMIT 20", (int(threshold),))]
 
-    def v2_brief_items(self, limit=8, exclude_knowledge=False):
+    def v2_brief_items(self, limit=8, exclude_knowledge=False, since=None):
+        if since:
+            # 早安简报：回看过去 24 小时的 ALERT/NOTICE 汇总（不要求未通知，08:00 时昨夜条目已发过也不影响回顾）
+            return [self._row_alert(r) for r in self._q(
+                "SELECT * FROM alerts WHERE created_at>=? AND decision IN ('ALERT','NOTICE') "
+                "AND COALESCE(duplicate_of,0)=0 "
+                "AND (deadline='' OR deadline>=date('now','localtime')) "
+                "ORDER BY level DESC,id ASC LIMIT ?", (since, int(limit)))]
         return [self._row_alert(r) for r in self._q(
             "SELECT * FROM alerts WHERE notified=0 AND decision IN ('ALERT','NOTICE','DIGEST') "
             "AND COALESCE(duplicate_of,0)=0 AND source NOT IN ('nmc_weather','openmeteo') "
