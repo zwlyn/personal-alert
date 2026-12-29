@@ -167,6 +167,33 @@ class LlmParseTest(unittest.TestCase):
         self.assertIsInstance(arr, list)
         self.assertIsNone(llm.extract_json("完全不是 JSON"))
 
+    def test_extract_json_repairs_unescaped_quotes(self):
+        # 本地模型常见毛病：中文语境里带出未转义的英文引号，整段 JSON 解析失败
+        bad = '```json\n{"items":[{"id":"a","decision":"NOTICE","actions":["下载"我德清"APP查看细则"],' \
+              '"why":"打开"新大门"后更方便"}]}\n```'
+        data = llm.extract_json(bad)
+        self.assertIsNotNone(data)
+        self.assertEqual(data["items"][0]["actions"][0], '下载"我德清"APP查看细则')
+        self.assertEqual(data["items"][0]["why"], '打开"新大门"后更方便')
+
+    def test_ask_batch_retries_truncated_output(self):
+        calls = []
+        def fake_chat(cfg, msgs, max_tokens=None, **kw):
+            calls.append(max_tokens)
+            if len(calls) == 1:
+                return True, '```json {"items":[{"id":"a","decision":"NO', {"finish_reason": "length"}
+            return True, '{"items":[{"id":"a","decision":"NOTICE"}]}', {"finish_reason": "stop"}
+        with mock.patch.object(llm, "chat", side_effect=fake_chat):
+            first, err = llm._ask_batch({"llm": {}}, [{"id": "a"}], None)
+        self.assertIsNotNone(first); self.assertEqual(err, ""); self.assertEqual(len(calls), 2)
+        self.assertGreaterEqual(calls[1], 3000)
+
+    def test_ask_batch_reports_unparseable_output(self):
+        with mock.patch.object(llm, "chat", return_value=(True, "抱歉，我无法给出 JSON", {})):
+            first, err = llm._ask_batch({"llm": {}}, [{"id": "a"}], None)
+        self.assertIsNone(first)
+        self.assertIn("无法解析", err)
+
     def test_normalize_result(self):
         fb = {"item_id": "i1", "level": 40, "category": "综合", "title": "原标题", "why": "原原因",
               "actions": ["默认行动"], "urgency": "", "deadline": "", "analyzed_by": "rule"}

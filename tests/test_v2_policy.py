@@ -51,6 +51,34 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(analyze(item(),raw(evidence="每人免费两张高铁车票"))["decision"],"VERIFY")
     def test_invented_action_quote(self):
         self.assertEqual(analyze(item(),raw(action_evidence="在不存在的入口买票"))["decision"],"VERIFY")
+    def test_generalized_identity_not_rejected(self):
+        body="2026年12月30日，杭德市域铁路正式开通运营，从德清到杭州黄龙体育中心全程10元，不用换乘。"
+        it=item("metro",title="杭州的地铁，开到了湖州德清",article_text=body,
+                url="https://www.dqnews.com.cn/dqnews/system/2026/12/28/035362999.shtml")
+        r=policy.model_result(it, raw("metro", title="杭德市域铁路12月30日开通", why="地铁通到杭州",
+            actions=["12月30日起可乘坐"], evidence="2026年12月30日，杭德市域铁路正式开通运营",
+            action_evidence="从德清到杭州黄龙体育中心全程10元",
+            event={"kind":"公共设施开通","subject":"杭德市域铁路（贯通杭州地铁10号线）","region":"德清—杭州",
+                   "period":"2026-12-30","phase":"开始","start":"2026-12-30","deadline":""}),
+            rules.rule_analyze(dict(it)), CFG, TODAY)
+        self.assertEqual(r["decision"], "NOTICE")
+
+    def test_loose_identity_matching(self):
+        self.assertTrue(policy._loose_contains("杭德市域铁路开通及票根文旅优惠", "杭德市域铁路开通已经进入倒计时"))
+        self.assertTrue(policy._loose_contains("德清县武康街道", "武康街道百乐街热闹起来"))
+        self.assertFalse(policy._loose_contains("上海虹桥火车站", "德清县武康街道"))
+        self.assertFalse(policy._loose_contains("德清", "上海虹桥火车站"))
+
+    def test_quote_supported_tolerates_rephrasing(self):
+        art="凭杭德市域铁路试乘体验券票根，德清多个景点推出专项优惠，下渚湖景区首道大门票免费。"
+        self.assertTrue(policy._quote_supported("凭杭德市域铁路试乘票根，德清多个景点推出专项优惠", art))
+        self.assertFalse(policy._quote_supported("每人免费领取两张高铁票", art))
+
+    def test_region_hierarchy_and_suffixes(self):
+        self.assertTrue(policy._region_ok("浙江省湖州市德清县", "德清多个景点推出优惠"))
+        self.assertTrue(policy._region_ok("德清县武康街道", "武康街道百乐街热闹起来"))
+        self.assertFalse(policy._region_ok("上海市浦东新区", "德清多个景点推出优惠"))
+
     def test_outside_area(self):
         self.assertEqual(analyze(item(),raw(relevant=False))["decision"],"IGNORE")
     def test_model_missing_decision(self):

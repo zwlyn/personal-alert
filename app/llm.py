@@ -129,6 +129,35 @@ def build_user_prompt(cfg, items, recent=None):
     ) % (now, recent_txt, len(items), len(items), json.dumps(payload_items, ensure_ascii=False, indent=1))
 
 
+def _repair_json_quotes(s):
+    """修复模型手写 JSON 的常见瑕疵：字符串值内未转义的英文引号、字符串内裸换行/制表符。"""
+    out = []
+    in_str = False
+    esc = False
+    n = len(s)
+    for i, ch in enumerate(s):
+        if esc:
+            out.append(ch); esc = False; continue
+        if ch == "\\":
+            out.append(ch); esc = True; continue
+        if ch == '"':
+            if not in_str:
+                in_str = True; out.append(ch); continue
+            j = i + 1
+            while j < n and s[j] in " \t\r\n":
+                j += 1
+            # 合法 JSON 里字符串的结束引号后面只能是 : , } ] 或文件结尾；否则是正文里的字面引号
+            if j >= n or s[j] in ":,}]":
+                in_str = False; out.append(ch)
+            else:
+                out.append('\\"')
+            continue
+        if in_str and ch in "\r\n\t":
+            out.append({"\n": "\\n", "\r": "\\r", "\t": "\\t"}[ch]); continue
+        out.append(ch)
+    return "".join(out)
+
+
 def extract_json(text):
     """从模型输出中尽力提取 JSON 对象或数组。"""
     if not text:
@@ -137,39 +166,27 @@ def extract_json(text):
     # 去掉常见 markdown 代码围栏
     t = re.sub(r"^```(?:json)?\s*", "", t, flags=re.I)
     t = re.sub(r"\s*```$", "", t)
-    try:
-        return json.loads(t)
-    except Exception:
-        pass
+    cands = [t]
     # 查找 ```json ... ``` 片段
     m = re.search(r"```(?:json)?\s*([\s\S]+?)```", text, flags=re.I)
     if m:
-        try:
-            return json.loads(m.group(1).strip())
-        except Exception:
-            pass
-    # 找到最外层 {} 或 []：优先尝试最早出现的起始符对应的括号
-    pairs = [("{", "}"), ("[", "]")]
+        cands.append(m.group(1).strip())
+    # 找到最外层 {} 或 [] 截取（按出现位置先后尝试）
     starts = []
-    for idx, (open_c, close_c) in enumerate(pairs):
-        i = text.find(open_c)
-        if i >= 0:
-            starts.append((i, idx, open_c, close_c))
-    starts.sort()
-    for _, _, open_c, close_c in starts:
+    for open_c, close_c in (("{", "}"), ("[", "]")):
         i = text.find(open_c)
         j = text.rfind(close_c)
         if i >= 0 and j > i:
-            cand = text[i:j + 1]
+            starts.append((i, text[i:j + 1]))
+    starts.sort()
+    cands.extend(c for _, c in starts)
+    for cand in cands:
+        fixed = re.sub(r",\s*([}\]])", r"\1", cand)  # 去掉尾随逗号
+        for c in (cand, fixed, _repair_json_quotes(cand), _repair_json_quotes(fixed)):
             try:
-                return json.loads(cand)
+                return json.loads(c)
             except Exception:
-                # 去掉尾随逗号再试
-                cand2 = re.sub(r",\s*([}\]])", r"\1", cand)
-                try:
-                    return json.loads(cand2)
-                except Exception:
-                    pass
+                continue
     return None
 
 
@@ -327,7 +344,9 @@ def _ask_batch(cfg, items, recent=None):
         {"role": "user", "content": build_user_prompt(cfg, items, recent)},
     ]
     ok, content, meta = chat(cfg, msgs)
-    if not ok and "截断" in str(content):
+    truncated = (meta or {}).get("finish_reason") == "length"
+    if (not ok and "截断" in str(content)) or truncated:
+        # 输出被 max_tokens 截断时 JSON 必然残缺，放长再问一次
         base_tokens = int(((cfg.get("llm") or {}).get("max_tokens")) or 2600)
         ok, content, meta = chat(cfg, msgs, max_tokens=min(6000, max(base_tokens * 2, 3000)))
     if not ok:
@@ -338,6 +357,10 @@ def _ask_batch(cfg, items, recent=None):
         raw_list = data.get("items") or data.get("results") or data.get("data")
     elif isinstance(data, list):
         raw_list = data
+    if not isinstance(raw_list, list):
+        # 解析失败不能算“成功”：交给上层按模型失败重试，而不是静默降级成规则归档
+        return None, "模型输出无法解析为 JSON（finish=%s）：%s" % (
+            (meta or {}).get("finish_reason") or "?", str(content or "")[:60])
     by_id = {}
     if isinstance(raw_list, list):
         for r in raw_list:
