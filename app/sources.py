@@ -1006,6 +1006,7 @@ _BING_STRONG_KW = (
     "考试安排", "考试计划", "工作安排", "预警", "停水", "停电", "停气", "封道", "封路", "施工",
     "交通管制", "疫苗", "接种", "停诊", "门诊", "停课", "开学", "放假", "调课", "医保", "缴费",
     "补贴", "消费券", "流感", "疫情", "诺如", "手足口", "寒潮", "暴雨", "台风", "高温", "暴雪", "大风",
+    "羽毛球", "羽毛球赛", "羽毛球比赛", "羽毛球联赛", "球馆", "约球", "俱乐部",
 )
 _BING_JUNK_TITLE = ("官网", "网站", "首页", "百科", "大全", "汇总", "地图")
 
@@ -1040,6 +1041,66 @@ def _bing_rss(query, timeout=15):
     return out
 
 
+SO_URL = "https://www.so.com/s"
+
+
+def _so_search(query, timeout=15):
+    """360 网页搜索结果（Bing RSS 只回通用结果时作为补充）。"""
+    url = http.qs_join(SO_URL, {"q": query})
+    resp = http.fetch(url, timeout=timeout, retries=0)
+    if not resp.ok:
+        raise SourceError("360 搜索失败：%s" % (resp.error or resp.status))
+    html = resp.text or ""
+    out = []
+    for blk in re.split(r'<h3[^>]*class="[^"]*\bres-title\b[^"]*"[^>]*>', html)[1:]:
+        end = blk.find("</h3>")
+        head = blk[:end] if end > 0 else blk[:800]
+        m = re.search(r"<a[^>]*>", head)
+        if not m:
+            continue
+        tag = m.group(0)
+        md = re.search(r'data-mdurl="([^"]+)"', tag)
+        hr = re.search(r'href="([^"]+)"', tag)
+        link = html_mod.unescape((md or hr).group(1)) if (md or hr) else ""
+        if link.startswith("/"):
+            link = "https://www.so.com" + link
+        title = clean_text(head[m.end():end if end > 0 else len(head)])
+        rest = clean_text(blk[end + 5:end + 5 + 2500]) if end > 0 else ""
+        pub = ""
+        dm = re.search(r"(20\d{2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日", rest)
+        if not dm:
+            dm = re.search(r"(20\d{2})-(\d{1,2})-(\d{1,2})", rest)
+        if dm:
+            try:
+                pub = date(int(dm.group(1)), int(dm.group(2)), int(dm.group(3))).isoformat()
+            except ValueError:
+                pub = ""
+        if not title or not link.startswith("http"):
+            continue
+        out.append({"title": title[:200], "link": link, "desc": rest[:300], "pub": pub})
+    return out[:12]
+
+
+def _web_search(query, timeout=15):
+    """Bing RSS + 360 网页搜索合并去重；全部失败才抛错。"""
+    out, errors = [], 0
+    for fn in (_bing_rss, _so_search):
+        try:
+            out.extend(fn(query, timeout=timeout))
+        except Exception:
+            errors += 1
+    if not out and errors:
+        raise SourceError("网络搜索无可用结果")
+    seen, uniq = set(), []
+    for r in out:
+        key = clean_url(r.get("link") or "")
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        uniq.append(r)
+    return uniq
+
+
 def fetch_bing_search(cfg, db):
     queries = list(cfg.get("search_queries") or [])
     if policy.enabled(cfg):
@@ -1060,14 +1121,21 @@ def fetch_bing_search(cfg, db):
     errors = 0
     for q in chosen:
         try:
-            results = _bing_rss(q)
+            results = _web_search(q)
         except Exception:
             errors += 1
             continue
+        max_age = _max_age_days(cfg)
         for r in results:
             title, link, desc = r["title"], r["link"], r["desc"]
             if not title or not link.startswith("http"):
                 continue
+            pub = (r.get("pub") or "")[:10]
+            try:
+                if pub and (date.today() - date.fromisoformat(pub)).days > max_age:
+                    continue
+            except ValueError:
+                pass
             link = clean_url(link)
             try:
                 host = urlparse(link).netloc.lower()

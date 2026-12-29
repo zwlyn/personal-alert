@@ -109,7 +109,7 @@ DEFAULT_CONFIG = {
         "huzhou_gov": {"enabled": True, "interval": 3600, "title": "湖州市人民政府门户"},
         "chinacdc": {"enabled": True, "interval": 3600, "title": "中国疾控中心健康提示"},
         "dqnews": {"enabled": True, "interval": 3600, "title": "德清新闻网"},
-        "bing_search": {"enabled": True, "interval": 1800, "title": "Bing 网页搜索线索"},
+        "bing_search": {"enabled": True, "interval": 1800, "title": "网页搜索线索（必应+360）"},
         "weibo_hot": {"enabled": True, "interval": 1800, "title": "微博热搜（大众热点）"},
         "hot_boards": {"enabled": True, "interval": 1800, "title": "大众热榜（百度/头条/抖音）"},
         "hzhr": {"enabled": True, "interval": 1800, "title": "湖州人才网招聘公告"},
