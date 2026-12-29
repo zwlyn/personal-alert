@@ -96,3 +96,34 @@ class NewsRssTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DigestQualityTests(unittest.TestCase):
+    def test_noise_titles_downgraded(self):
+        from app import policy
+        for t in ("联想 ThinkBook 六合一 AI PC 概念笔记本曝光",
+                  "Lawnchair 16 Beta 1 发布：引入 Material 3 Expressive",
+                  "影驰桌面 AI 工作站上市，13999 元起",
+                  "UP主用 AI 工具制作 103 分钟动画电影",
+                  "AI 时代个人能力与工具关系的深度分析"):
+            self.assertTrue(policy.digest_is_noise({"title": t}), t)
+
+    def test_real_news_not_downgraded(self):
+        from app import policy
+        for t in ("摩尔线程发布 MTT S6000 旗舰 GPU 及超节点",
+                  "开源工具 nv-uefi-unlocker 解锁 RTX 40 系列隐藏 SM",
+                  "Mistral 披露 Vibe 沙盒遭入侵，建议更换 API 密钥",
+                  "两办印发 2027 年元旦春节通知：免收小型客车通行费",
+                  "中办国办：基础教育高质量发展意见"):
+            self.assertFalse(policy.digest_is_noise({"title": t}), t)
+
+    def test_model_result_turns_noise_digest_to_ignore(self):
+        it = {"id": "x", "source": "news_rss", "title": "某品牌 ThinkBook 概念本曝光",
+              "summary": "", "article_text": "这是一款概念设计笔记本，预计明年展出。",
+              "url": "https://www.ithome.com/0/9/9.htm", "published": TODAY.isoformat(),
+              "category": "综合", "rule_level": 57, "payload": {}}
+        raw = {"id": "x", "decision": "DIGEST", "relevant": True, "valid": True,
+               "evidence": "这是一款概念设计笔记本", "event": {"kind": "科技进展", "subject": "概念本",
+               "region": "不限地域", "period": "2026-12-29"}}
+        cfg = {"policy": {"enabled": True}, "filters": {"max_age_days": 30}}
+        self.assertEqual(policy.model_result(it, raw, rules.rule_analyze(dict(it)), cfg, TODAY)["decision"], "IGNORE")

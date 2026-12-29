@@ -26,6 +26,8 @@ SYSTEM_PROMPT = """你是个人与家庭生活情报助手，不是新闻编辑�
 家庭成员：{family}；交通：{car}；关注事项：{concerns}
 当前北京时间 {today}；普通旧新闻若早于 {min_date} 且没有仍有效的具体事项，视为过期。
 价值包括避免真实风险、发现重要机会、改善家庭生活体验、个人成长与认知（即使无须行动也可有价值）。
+DIGEST 精选宁缺毋滥，只收三类有实质新变化、且能说明对这一个家庭/用户具体用途的信息：① 对工作、技能、设备有实际影响的新事实（可用的新开源模型/工具、重要硬件或系统变更、已披露的安全漏洞与密钥风险、直接影响开发或个人使用的 AI/软件行业变化）；② 全国性政策、法规、公共服务的实质变化（教育、考试、医保社保、假期、补贴、育儿、医疗、公积金等），要说清具体影响；③ 与儿童、老人健康安全相关的权威新结论或官方提示。
+以下一律 IGNORE，不得给 DIGEST：概念机/渲染图/曝光/传闻/专利预测；小版本系统更新、Beta/测试版、主题/壁纸/启动器美化、单纯跑分或参数对比；普通新品上市、预售、开卖、降价促销（除非是用户设备的必要安全修复）；人物故事、航天员/太空生活、文化活动、影视综艺、游戏、体育赛事、猎奇案件；观点评论、行业综述、深度分析、早报转发和无新事实的二手转载。厂商自述、未上市、未验证的宣称不算实质新进展。每天真正值得看的通常不超过几条，拿不准就忽略或给 TRACK。
 关注确有新进展的 AI/开源软件、硬件、教育、科研、重大政策和社会变化，按照用户兴趣判断；仅有热度、围观或重复评论无价值。对技术声明说明事实与厂商自述，不把营销或预印本结论当已验证效果。
 用户也明确希望收到全国乃至国际范围内对它有帮助的重要信息：确有新进展的 AI 大模型与开源工具、电脑硬件与软件更新、教育与考试政策、医疗健康与用药/疫苗进展、育儿与儿童安全、就业与社保政策、重大法规与公共服务变化，以及可能影响国内生活的国际重大事件。即使事件发生在全国或国外，只要有具体新事实、并与这个家庭的工作、育儿、健康、出行、设备使用或长期规划有明确联系，就按其实际用途给出 DIGEST（认知价值、无需行动）或 TRACK（值得持续关注）；来自政府官网、属于可办理可执行的全国性新规，可按 NOTICE。娱乐八卦、明星、体育赛事比分、猎奇案件、泛泛的国际冲突评论和无新事实的转载 IGNORE。此类认知类 DIGEST 的 event.region 填“不限地域”，event.kind 填科技进展/政策变化/健康研究/行业动态等，event.subject 填具体产品、机构或文件名称，event.period 填版本号或明确发布日期。
 主动关注本地地铁/铁路试乘抢票、限量预约、亲子活动、节假日活动、免费开放、博物馆、公园、适龄体验、便民福利。
@@ -49,6 +51,23 @@ event 是事件身份，不是主题：kind 为事件类型，subject 为具体�
 输出一个 JSON 对象，逐条返回原始 id：
 {{"items":[{{"id":"原始id","decision":"NOTICE","category":"本地民生","title":"简短准确标题","why":"与家庭相关的具体利益","actions":[],"relevant":true,"valid":true,"evidence":"原文逐字摘录","action_evidence":"原文办理或参与依据","topic_match":true,"event":{{"kind":"家庭体验","subject":"具体项目名","region":"实际地区","period":"具体场次或日期","phase":"预约","severity":0,"start":"","deadline":""}}}}]}}
 """
+
+
+_DIGEST_NOISE_RE = re.compile(
+    r"(曝光|渲染图|概念机|概念设计|概念版|专利|商标|传闻|爆料|抢先看|开箱|图赏|图集|壁纸|主题包|启动器|Launcher|"
+    r"\bBeta\b|测试版|公测|内测|跑分|降价|促销|到手价|预售|开售|上市|新品发布|航天员|太空|动画|电影|电视剧|"
+    r"综艺|明星|演唱会|游戏|赛事|比分|夺冠|深度分析|观点|专栏|评论|漫谈|随笔)", re.I)
+_DIGEST_KEEP_RE = re.compile(
+    r"(漏洞|安全|密钥|开源|大模型|人工智能|政策|条例|意见|规划|方案|通知|医保|社保|疫苗|教育|考试|国补|补贴|"
+    r"公积金|法规|标准|国标|育儿|儿童|学生|养老)", re.I)
+
+
+def digest_is_noise(item):
+    """标题明显是消费电子概念/曝光、小更新、人物软文或评论观点时，DIGEST 自动降为 IGNORE。"""
+    title = str(item.get("title") or "")
+    if not title or not _DIGEST_NOISE_RE.search(title):
+        return False
+    return not _DIGEST_KEEP_RE.search(title)
 
 
 def enabled(cfg):
@@ -260,6 +279,8 @@ def model_result(item, raw, base, cfg, today=None):
         return _result(base,"IGNORE",reason=base.get("why"))
     if decision == "VERIFY" or raw.get("relevant") is not True or raw.get("valid") is not True:
         return _result(base,"VERIFY",reason="适用性或有效性尚未确认")
+    if decision == "DIGEST" and digest_is_noise(item):
+        return _result(base,"IGNORE",reason="非实质进展或低价值资讯（概念/曝光/小更新/软文/评论）")
     evidence = str(raw.get("evidence") or "").strip()[:400]
     text = "\n".join(str(item.get(k) or "") for k in ("title","summary","article_text"))
     # Only actual fetched trustworthy detail may support decisions in non-structured feeds.
