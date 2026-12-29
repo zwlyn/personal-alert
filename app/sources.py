@@ -1420,6 +1420,108 @@ def fetch_hot_boards(cfg, db):
 # ---------------------------------------------------------------------------
 # 源注册表
 # ---------------------------------------------------------------------------
+# 全国 / 国际新闻与政策 RSS 源
+# ---------------------------------------------------------------------------
+def _rss_items(url, limit=40, timeout=15):
+    resp = http.fetch(url, timeout=timeout, retries=0)
+    if not resp.ok:
+        raise SourceError("RSS 抓取失败：%s" % (resp.error or resp.status))
+    try:
+        root = ET.fromstring((resp.text or "").strip())
+    except Exception as e:
+        raise SourceError("RSS 解析失败：%s" % e)
+    out = []
+    for it in root.findall(".//item")[:limit]:
+        out.append({
+            "title": clean_text(it.findtext("title") or ""),
+            "link": (it.findtext("link") or "").strip(),
+            "desc": clean_text(it.findtext("description") or "")[:400],
+            "pub_raw": (it.findtext("pubDate") or "").strip(),
+        })
+    if not out:
+        ns = {"a": "http://www.w3.org/2005/Atom"}
+        for entry in root.findall(".//a:entry", ns)[:limit]:
+            le = entry.find("a:link", ns)
+            out.append({
+                "title": clean_text(entry.findtext("a:title", "", ns)),
+                "link": (le.get("href") if le is not None else "") or "",
+                "desc": clean_text(entry.findtext("a:summary", "", ns) or "")[:400],
+                "pub_raw": (entry.findtext("a:published", "", ns) or entry.findtext("a:updated", "", ns) or "").strip(),
+            })
+    return out
+
+
+def _parse_pub_date(s):
+    s = (s or "").strip()
+    if not s:
+        return ""
+    try:
+        return parsedate_to_datetime(s).date().isoformat()
+    except Exception:
+        pass
+    m = re.search(r"(20\d{2})[-/年](\d{1,2})[-/月](\d{1,2})", s)
+    if m:
+        try:
+            return date(int(m.group(1)), int(m.group(2)), int(m.group(3))).isoformat()
+        except ValueError:
+            return ""
+    return ""
+
+
+def fetch_news_rss(cfg, db):
+    spec = (cfg.get("sources") or {}).get("news_rss") or {}
+    feeds = spec.get("feeds") or []
+    keywords = [k for k in (spec.get("keywords") or []) if isinstance(k, str) and k.strip()]
+    max_age = _max_age_days(cfg)
+    today = date.today()
+    items, errors = [], 0
+    for feed in feeds:
+        if not isinstance(feed, dict) or not feed.get("url"):
+            continue
+        fname = feed.get("name") or ""
+        try:
+            rows = _rss_items(feed["url"], limit=int(feed.get("limit") or 40))
+        except Exception:
+            errors += 1
+            continue
+        for r in rows:
+            title, link, desc = r["title"], r["link"], r["desc"]
+            if not title or not link.startswith("http"):
+                continue
+            pub = _parse_pub_date(r.get("pub_raw"))
+            if pub:
+                try:
+                    if (today - date.fromisoformat(pub)).days > max_age:
+                        continue
+                except ValueError:
+                    pass
+            text = title + " " + desc
+            low = text.lower()
+            hits = [k for k in keywords if k.lower() in low]
+            ok, score, cat, rhits = rules.search_prescreen(text)
+            if hits:
+                score = max(score, min(95, 45 + 12 * min(4, len(hits))))
+            if score < 50:
+                continue
+            link = clean_url(link)
+            items.append({
+                "id": make_id("news_rss", link),
+                "source": "news_rss",
+                "category": cat if ok and cat else "综合",
+                "title": title[:200],
+                "url": link,
+                "summary": desc[:500],
+                "published": pub,
+                "rule_level": min(95, int(score)),
+                "rule_reason": ("兴趣关键词：%s" % "、".join(hits[:5])) if hits else ("规则命中：%s" % "、".join(rhits[:5])),
+                "payload": {"feed": fname},
+            })
+    if not items and errors and feeds:
+        raise SourceError("新闻 RSS 全部抓取失败")
+    return items
+
+
+# ---------------------------------------------------------------------------
 SOURCE_FUNCS = {
     "nmc_weather": fetch_nmc_weather,
     "nmc_alarm": fetch_nmc_alarm,
@@ -1432,6 +1534,7 @@ SOURCE_FUNCS = {
     "chinacdc": fetch_chinacdc,
     "dqnews": fetch_dqnews,
     "bing_search": fetch_bing_search,
+    "news_rss": fetch_news_rss,
     "weibo_hot": fetch_weibo_hot,
     "hot_boards": fetch_hot_boards,
     "hzhr": fetch_hzhr,

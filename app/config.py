@@ -48,6 +48,37 @@ FAMILY_OPPORTUNITY_QUERIES = [
     "德清 文化馆 公益活动 亲子 老人",
 ]
 
+NEWS_FEEDS = [
+    {"name": "中国新闻网·滚动", "url": "https://www.chinanews.com.cn/rss/scroll-news.xml", "limit": 30},
+    {"name": "中国新闻网·国际", "url": "https://www.chinanews.com.cn/rss/world.xml", "limit": 30},
+    {"name": "IT之家", "url": "https://www.ithome.com/rss/", "limit": 60},
+    {"name": "国务院政策", "url": "http://www.gov.cn/pushinfo/v150203/rss.xml", "limit": 40},
+    {"name": "少数派", "url": "https://sspai.com/feed", "limit": 10},
+]
+
+# 全国/国际新闻源的关键词预筛（命中任一才送模型，控制算力）
+NEWS_INTEREST_KEYWORDS = [
+    # AI / 开源 / 软硬件
+    "AI", "人工智能", "大模型", "模型", "开源", "芯片", "半导体", "英伟达", "NVIDIA", "显卡", "GPU",
+    "处理器", "Linux", "Ubuntu", "Windows", "macOS", "鸿蒙", "安卓", "iOS", "苹果", "华为", "小米",
+    "机器人", "自动驾驶", "智能驾驶", "编程", "开发者", "GitHub", "Python", "Rust", "开源软件",
+    "漏洞", "网络安全", "隐私", "数据中心", "服务器", "量子", "卫星", "航天", "新能源",
+    # 教育 / 考试 / 工作
+    "教育部", "教育厅", "教育局", "教师", "招聘", "考试", "软考", "职称", "学校", "幼儿园",
+    "双减", "课间", "教材", "寒假", "暑假",
+    # 健康 / 家庭 / 儿童 / 养老
+    "医保", "社保", "养老金", "生育", "疫苗", "流感", "新冠", "支原体", "手足口", "诺如",
+    "儿童", "未成年人", "学生", "老人", "养老", "食品安全", "药品", "医院", "疾控", "卫健委",
+    "门诊", "医疗",
+    # 政策 / 生活 / 出行
+    "国务院", "新规", "条例", "节假日", "放假", "假期", "元旦", "春节", "调休", "个税", "退税",
+    "利率", "存款", "房贷", "公积金", "消费券", "补贴", "燃气", "电价", "油价", "高铁", "铁路",
+    "地铁", "航班", "出行", "驾考", "新能源车", "电动车", "特斯拉", "充电桩", "反诈", "诈骗",
+    "台风", "暴雨", "寒潮", "高温", "地震", "洪水",
+    # 个人爱好
+    "羽毛球",
+]
+
 DEFAULT_CONFIG = {
     "policy": {"enabled": True, "family_opportunity_queries": FAMILY_OPPORTUNITY_QUERIES, "hot_radar": RADAR_DEFAULTS},
     "api_key": "",
@@ -110,6 +141,8 @@ DEFAULT_CONFIG = {
         "chinacdc": {"enabled": True, "interval": 3600, "title": "中国疾控中心健康提示"},
         "dqnews": {"enabled": True, "interval": 3600, "title": "德清新闻网"},
         "bing_search": {"enabled": True, "interval": 1800, "title": "网页搜索线索（必应+360）"},
+        "news_rss": {"enabled": True, "interval": 1800, "title": "全国/国际新闻与政策资讯",
+                      "feeds": NEWS_FEEDS, "keywords": NEWS_INTEREST_KEYWORDS},
         "weibo_hot": {"enabled": True, "interval": 1800, "title": "微博热搜（大众热点）"},
         "hot_boards": {"enabled": True, "interval": 1800, "title": "大众热榜（百度/头条/抖音）"},
         "hzhr": {"enabled": True, "interval": 1800, "title": "湖州人才网招聘公告"},
@@ -255,9 +288,17 @@ def _normalize(cfg):
     em["knowledge_enabled"] = bool(em.get("knowledge_enabled",True))
     em["urgent_immediate"] = bool(em.get("urgent_immediate",True))
     try:
-        em["knowledge_limit"]=max(1,min(10,int(em.get("knowledge_limit",5))))
+        em["knowledge_limit"]=max(1,min(20,int(em.get("knowledge_limit",5))))
     except (ValueError,TypeError):
         em["knowledge_limit"]=5
+    try:
+        em["knowledge_batch"]=max(1,min(20,int(em.get("knowledge_batch",8))))
+    except (ValueError,TypeError):
+        em["knowledge_batch"]=8
+    try:
+        em["knowledge_interval_hours"]=max(1,min(24,int(em.get("knowledge_interval_hours",3))))
+    except (ValueError,TypeError):
+        em["knowledge_interval_hours"]=3
     try:
         h,m=map(int,str(em.get("knowledge_time","18:00")).split(":"))
         assert 0<=h<24 and 0<=m<60

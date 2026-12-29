@@ -287,6 +287,7 @@ class Scheduler(threading.Thread):
         "weibo_hot": 45, "hot_boards": 45,
         "deqing_gov": 15, "huzhou_hrss": 15, "huzhou_gov": 20, "ruankao": 15,
         "ruankao_signup": 55, "chinacdc": 25, "dqnews": 25, "hzhr": 30, "wjw_hz": 20,
+        "news_rss": 50,
     }
 
     def process_pending(self, cfg=None):
@@ -839,16 +840,31 @@ class Scheduler(threading.Thread):
             return
         now=datetime.now()
         today=now.strftime("%Y-%m-%d")
+        mins=now.hour*60+now.minute
         h,m=_parse_hhmm(em.get("knowledge_time"),"18:00")
-        if now.hour*60+now.minute<h*60+m or self.db.get_kv("knowledge_email_date")==today:
-            return
+        after_time=mins>=h*60+m
         try:
             if time.time()<float(self.db.get_kv("knowledge_email_retry","0") or 0):
                 return
         except ValueError:
             pass
-        items=self.db.knowledge_for_email(limit=max(1,min(10,int(em.get("knowledge_limit",5)))))
+        limit=max(1,min(20,int(em.get("knowledge_limit",5))))
+        items=self.db.knowledge_for_email(limit=limit)
         if not items:
+            return
+        try:
+            batch=max(1,min(20,int(em.get("knowledge_batch") or 8)))
+            every=max(1,min(24,int(em.get("knowledge_interval_hours") or 3)))*3600
+            last=float(self.db.get_kv("knowledge_email_ts","0") or 0)
+        except (ValueError,TypeError):
+            batch, every, last = 8, 3*3600, 0.0
+        if time.time()-last < every:
+            return
+        # 白天凑够一批就提前发（不等到晚上）；每天定时点后（未发过）照常发一封。深夜不打扰。
+        in_day=8*60<=mins<(22*60+30)
+        batch_due=len(items)>=batch and in_day
+        daily_due=after_time and self.db.get_kv("knowledge_email_date")!=today
+        if not (batch_due or daily_due):
             return
         try:
             ok,err,_=self.notifier.send_email_digest(items,cfg)
@@ -857,6 +873,7 @@ class Scheduler(threading.Thread):
         if ok:
             self.db.mark_alerts_email_sent([a["id"] for a in items])
             self.db.set_kv("knowledge_email_date",today)
+            self.db.set_kv("knowledge_email_ts",str(time.time()))
             self.db.set_kv("knowledge_email_retry","0")
         else:
             self.db.set_kv("knowledge_email_retry",str(time.time()+600))

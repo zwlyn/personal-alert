@@ -17,6 +17,7 @@ TRUSTED_DOMAINS = ("gov.cn", "edu.cn", "nmc.cn", "chinacdc.cn", "ruankao.org.cn"
                    "dqnews.com.cn", "hzhr.com")
 # These sources can support verified knowledge digests, not actionable official instructions.
 KNOWLEDGE_DOMAINS = ("news.cn", "xinhuanet.com", "people.com.cn", "cctv.com", "chinanews.com.cn",
+                     "ithome.com", "sspai.com",
                      "openai.com", "anthropic.com", "deepseek.com", "qwenlm.github.io",
                      "huggingface.co", "github.com", "ai.google.dev", "blog.google",
                      "microsoft.com", "nvidia.com", "apple.com", "arxiv.org")
@@ -26,6 +27,7 @@ SYSTEM_PROMPT = """你是个人与家庭生活情报助手，不是新闻编辑�
 当前北京时间 {today}；普通旧新闻若早于 {min_date} 且没有仍有效的具体事项，视为过期。
 价值包括避免真实风险、发现重要机会、改善家庭生活体验、个人成长与认知（即使无须行动也可有价值）。
 关注确有新进展的 AI/开源软件、硬件、教育、科研、重大政策和社会变化，按照用户兴趣判断；仅有热度、围观或重复评论无价值。对技术声明说明事实与厂商自述，不把营销或预印本结论当已验证效果。
+用户也明确希望收到全国乃至国际范围内对它有帮助的重要信息：确有新进展的 AI 大模型与开源工具、电脑硬件与软件更新、教育与考试政策、医疗健康与用药/疫苗进展、育儿与儿童安全、就业与社保政策、重大法规与公共服务变化，以及可能影响国内生活的国际重大事件。即使事件发生在全国或国外，只要有具体新事实、并与这个家庭的工作、育儿、健康、出行、设备使用或长期规划有明确联系，就按其实际用途给出 DIGEST（认知价值、无需行动）或 TRACK（值得持续关注）；来自政府官网、属于可办理可执行的全国性新规，可按 NOTICE。娱乐八卦、明星、体育赛事比分、猎奇案件、泛泛的国际冲突评论和无新事实的转载 IGNORE。此类认知类 DIGEST 的 event.region 填“不限地域”，event.kind 填科技进展/政策变化/健康研究/行业动态等，event.subject 填具体产品、机构或文件名称，event.period 填版本号或明确发布日期。
 主动关注本地地铁/铁路试乘抢票、限量预约、亲子活动、节假日活动、免费开放、博物馆、公园、适龄体验、便民福利。
 本地地铁/市域铁路、医院、场馆、公园等重大公共设施的开通、首日运营、免费试乘或开放，即使不需要抢票，也是家庭直接受益的本地大事，应按 NOTICE 告知（日期、站点、票价、首末班等须有原文依据）；不要因为“无需行动”就降为 DIGEST/IGNORE。
 判断这些活动是否适合老人、孩子或家庭一起参与；不能因为只是游玩而忽略。已知开放时间、预约窗口、名额和办理方式的本地机会优先。
@@ -286,7 +288,7 @@ def model_result(item, raw, base, cfg, today=None):
                             if any(x in phase for x in aliases) and any(x in text for x in aliases)),"")
     if event["subject"] and not _loose_contains(event["subject"], text):
         return _result(base,"VERIFY",reason="事件主体未能在原文中对应")
-    if event["region"] and not _region_ok(event["region"], text) and not (decision=="DIGEST" and event["region"]=="不限地域"):
+    if event["region"] and not _region_ok(event["region"], text) and not (decision=="DIGEST" and event["region"] in ("不限地域","全国","全国范围","国内")):
         return _result(base,"VERIFY",reason="事件适用地区未能在原文中对应")
     for k in ("start","deadline"):
         d = _date(event[k])
