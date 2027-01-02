@@ -1007,6 +1007,9 @@ _BING_STRONG_KW = (
     "交通管制", "疫苗", "接种", "停诊", "门诊", "停课", "开学", "放假", "调课", "医保", "缴费",
     "补贴", "消费券", "流感", "疫情", "诺如", "手足口", "寒潮", "暴雨", "台风", "高温", "暴雪", "大风",
     "羽毛球", "羽毛球赛", "羽毛球比赛", "羽毛球联赛", "球馆", "约球", "俱乐部",
+    # 个人/手机/账号安全类具体公告
+    "漏洞", "补丁", "安全更新", "泄露", "诈骗", "反诈", "木马", "病毒", "恶意软件", "下架", "通报",
+    "召回", "盗刷", "冒充", "钓鱼", "越权", "窃取",
 )
 _BING_JUNK_TITLE = ("官网", "网站", "首页", "百科", "大全", "汇总", "地图")
 
@@ -1195,7 +1198,7 @@ def search_hot_topic(topic, cfg, today=None):
         return []
     # No LLM-generated URL or query, and no private profile sent to the search provider.
     query=headline + (" 官方 发布" if topic.get("attempts") else "")
-    results=_bing_rss(query, timeout=10)
+    results=list(_bing_rss(query, timeout=10))
     seen=set()
     kind=topic.get("kind")
     ranked=[]
@@ -1203,20 +1206,20 @@ def search_hot_topic(topic, cfg, today=None):
         t=re.sub(r"\W+","",str(t).lower())
         return {t[i:i+2] for i in range(len(t)-1)}
     query_grams=grams(headline)
-    for r in results:
+    def consider(r):
         title=clean_text(r.get("title"),limit=200)
         link=clean_url(r.get("link") or "")
         if not title or not policy.trust_url(link) or link in seen:
-            continue
+            return
         # Exclude obvious portals; never infer a publication date from scraping time.
         if urlparse(link).path in ("","/"):
-            continue
+            return
         try:
             pub=parsedate_to_datetime(r.get("pub") or "").date()
         except (ValueError,TypeError,OverflowError,AttributeError):
             pub=_parse_date_any(r.get("pub")) or _parse_date_any(link)
         if not pub or pub>today or pub<today-timedelta(days=7):
-            continue
+            return
         seen.add(link)
         cat="科技与认知" if kind=="knowledge" else rules.keyword_score(title)[2]
         item={"id":make_id("bing_search",link),"source":"hot_verify","category":cat,
@@ -1226,6 +1229,15 @@ def search_hot_topic(topic, cfg, today=None):
         overlap=len(query_grams & grams(title+" "+str(r.get("desc") or "")))
         official=policy.trusted_action_url(link) and kind in ("risk","opportunity")
         ranked.append((int(official),overlap,item))
+    for r in results:
+        consider(r)
+    if not ranked:
+        # Bing RSS 没给出可信原文时，用 360 搜索兜底（同样只接受可信域名、7 天内、非门户页）
+        try:
+            for r in _so_search(query, timeout=10):
+                consider(r)
+        except Exception:
+            pass
     ranked.sort(key=lambda x:(x[0],x[1]),reverse=True)
     return [x[2] for x in ranked[:2]]
 
@@ -1248,6 +1260,9 @@ HOT_TOPIC_WORDS = (
     "疾控", "食物中毒", "食品安全", "招聘公告", "教师招聘", "公开招聘", "事业单位", "公务员",
     "软考", "准考证", "报名", "考试时间", "医保", "社保", "育儿补贴", "消费券", "预警",
     "寒潮预警", "暴雨预警", "台风预警", "停课通知",
+    # 个人/手机/账号/反诈安全
+    "诈骗", "反诈", "骗局", "木马", "病毒", "恶意软件", "漏洞", "安全更新", "数据泄露", "个人信息",
+    "盗号", "盗刷", "钓鱼", "勒索", "召回", "下架", "违规", "摄像头", "充电宝", "起火",
 )
 # 娱乐/社会/体育/国外等热搜噪声：即使含“教师/报名/暴雨”等词也直接忽略，避免浪费模型算力
 HOT_EXCLUDE_WORDS = (
@@ -1476,6 +1491,16 @@ def _parse_pub_date(s):
     return ""
 
 
+# 安全类 RSS 源（feed.security=True）：整站都是安全内容，改按安全关键词过滤打分
+_NEWS_SECURITY_KW = (
+    "漏洞", "补丁", "安全更新", "攻击", "入侵", "泄露", "勒索", "木马", "病毒", "恶意", "钓鱼",
+    "诈骗", "反诈", "黑产", "隐私", "劫持", "后门", "越权", "CVE", "APT", "密码", "账号",
+    "手机", "安卓", "Android", "iOS", "iPhone", "苹果", "鸿蒙", "Windows", "macOS", "Linux",
+    "浏览器", "Chrome", "路由器", "摄像头", "固件", "儿童", "智能家居", "充电宝", "数据库",
+    "开源", "供应链", "Wi-Fi", "蓝牙", "数据泄露",
+)
+
+
 def fetch_news_rss(cfg, db):
     spec = (cfg.get("sources") or {}).get("news_rss") or {}
     feeds = spec.get("feeds") or []
@@ -1487,6 +1512,7 @@ def fetch_news_rss(cfg, db):
         if not isinstance(feed, dict) or not feed.get("url"):
             continue
         fname = feed.get("name") or ""
+        security_feed = bool(feed.get("security"))
         try:
             rows = _rss_items(feed["url"], limit=int(feed.get("limit") or 40))
         except Exception:
@@ -1505,17 +1531,31 @@ def fetch_news_rss(cfg, db):
                     pass
             text = title + " " + desc
             low = text.lower()
-            hits = [k for k in keywords if k.lower() in low]
-            ok, score, cat, rhits = rules.search_prescreen(text)
-            if hits:
-                score = max(score, min(95, 45 + 12 * min(4, len(hits))))
-            if score < 50:
-                continue
+            if security_feed:
+                sec_hits = [k for k in _NEWS_SECURITY_KW if k.lower() in low]
+                if not sec_hits:
+                    continue
+                hits = sec_hits
+                score = max(60, min(90, 62 + 8 * min(3, len(sec_hits))))
+                cat = rules.keyword_score(text)[2] or "安全"
+                # 安全源文章必须留够篇幅给核证（漏洞/诈骗类需要原文依据）
+                if len(text.strip()) < 30:
+                    continue
+            else:
+                hits = [k for k in keywords if k.lower() in low]
+                ok, score, cat, rhits = rules.search_prescreen(text)
+                # 单个关键词命中（53 分）不再送模型，两个及以上（62+）才送，控制 RSS 噪声占用的模型额度
+                if hits:
+                    score = max(score, min(80, 44 + 9 * min(4, len(hits))))
+                if score < 50:
+                    continue
+                if not ok and not hits:
+                    continue
             link = clean_url(link)
             items.append({
                 "id": make_id("news_rss", link),
                 "source": "news_rss",
-                "category": cat if ok and cat else "综合",
+                "category": cat if cat else "综合",
                 "title": title[:200],
                 "url": link,
                 "summary": desc[:500],

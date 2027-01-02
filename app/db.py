@@ -494,6 +494,24 @@ class DB:
             + ("AND decision!='DIGEST' " if exclude_knowledge else "") +
             "ORDER BY level DESC,id ASC LIMIT ?",(int(limit),))]
 
+    def v2_brief_pending(self, since=None, limit=8):
+        """早安简报推送队列：还没通过邮件发过的 ALERT/NOTICE（已紧急单独发过的不会再进来）。"""
+        if not since:
+            since = (datetime.now() - timedelta(hours=48)).strftime("%Y-%m-%d %H:%M:%S")
+        return [self._row_alert(r) for r in self._q(
+            "SELECT * FROM alerts WHERE created_at>=? AND decision IN ('ALERT','NOTICE') "
+            "AND COALESCE(duplicate_of,0)=0 AND email_sent=0 "
+            "AND (deadline='' OR deadline>=date('now','localtime')) "
+            "ORDER BY level DESC,id ASC LIMIT ?", (since, int(limit)))]
+
+    def recent_sent_digest(self, days=30, limit=300):
+        """最近 N 天已经通过精选邮件推送过的条目，用于跨天语义去重。"""
+        cutoff = (datetime.now() - timedelta(days=int(days))).strftime("%Y-%m-%d %H:%M:%S")
+        return [self._row_alert(r) for r in self._q(
+            "SELECT * FROM alerts WHERE decision='DIGEST' AND email_sent=1 "
+            "AND COALESCE(duplicate_of,0)=0 AND created_at>=? ORDER BY id DESC LIMIT ?",
+            (cutoff, int(limit)))]
+
     def latest_weather(self):
         rows=self._q("SELECT * FROM alerts WHERE source IN ('nmc_weather','openmeteo') AND decision!='IGNORE' "
                      "AND created_at>=datetime('now','localtime','-48 hours') ORDER BY (title LIKE '%未来3天%') DESC,id DESC LIMIT 1")
@@ -559,7 +577,7 @@ class DB:
         return [self._row_alert(r) for r in self._q(
             "SELECT * FROM alerts WHERE email_sent=0 AND decision='DIGEST' AND event_key!='' "
             "AND COALESCE(duplicate_of,0)=0 AND source NOT IN ('nmc_weather','openmeteo','daily_brief') "
-            "AND created_at>=datetime('now','localtime','-36 hours') "
+            "AND created_at>=datetime('now','localtime','-48 hours') "
             "AND (deadline='' OR deadline>=date('now','localtime')) ORDER BY created_at DESC,id DESC LIMIT ?",
             (int(limit),))]
 

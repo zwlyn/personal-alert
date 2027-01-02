@@ -10,6 +10,14 @@ from .db import now_str
 
 log = logging.getLogger("alert.scheduler")
 
+# 模型分析优先级：官方/本地/办理类信息优先于全国资讯与热榜，避免每日额度被 RSS 噪声在早上烧光
+SOURCE_PRIORITY = {
+    "nmc_alarm": 0, "ruankao_signup": 1, "nmc_weather": 2,
+    "deqing_gov": 3, "huzhou_hrss": 4, "huzhou_gov": 5, "hzhr": 6, "wjw_hz": 7,
+    "chinacdc": 8, "dqnews": 9, "ruankao": 10, "bing_search": 11, "hot_verify": 12,
+    "news_rss": 20, "weibo_hot": 30, "hot_boards": 31,
+}
+
 
 def _parse_hhmm(s, default="00:00"):
     try:
@@ -287,7 +295,7 @@ class Scheduler(threading.Thread):
         "weibo_hot": 45, "hot_boards": 45,
         "deqing_gov": 15, "huzhou_hrss": 15, "huzhou_gov": 20, "ruankao": 15,
         "ruankao_signup": 55, "chinacdc": 25, "dqnews": 25, "hzhr": 30, "wjw_hz": 20,
-        "news_rss": 50,
+        "news_rss": 55,
     }
 
     def process_pending(self, cfg=None):
@@ -361,6 +369,11 @@ class Scheduler(threading.Thread):
             else:
                 skipped.append(it)
 
+        # 官方/本地/办理类优先分析；同为资讯时规则分高者优先
+        if policy.enabled(cfg):
+            candidates.sort(key=lambda it: (SOURCE_PRIORITY.get(it.get("source") or "", 50),
+                                            -int(it.get("rule_level") or 0), it.get("fetched_at") or ""))
+
         # 1) 低价值 / 未达门槛条目：不调用模型（仍做规则级语义去重）
         for it in skipped:
             fb = rules.rule_analyze(dict(it))
@@ -381,11 +394,28 @@ class Scheduler(threading.Thread):
             log.info("预筛完成：%d 条达到门槛送模型，%d 条低于门槛（%d 分）直接规则归档；今日模型预算剩余 %s 条",
                      len(candidates), len(skipped), prescreen, budget_left if budget_left >= 0 else "不限")
 
-        # 2) 候选条目：受每轮上限 max_per_loop 与每日预算 daily_budget 限制
+        # 2) 候选条目：受每轮上限 max_per_loop、每日预算 daily_budget 与按小时分摊限制
+        # 按小时分摊：避免早上补跑把一天额度一次烧光，导致白天新来的官方公告无法分析
+        hour_key = datetime.now().strftime("%Y-%m-%d-%H")
+        hour_cap = 0
+        used_hour = 0
+        if daily_budget >= 32:
+            hour_cap = max(batch_size, (daily_budget + 15) // 16)
+            try:
+                if self.db.get_kv("llm_hour_key") != hour_key:
+                    self.db.set_kv("llm_hour_key", hour_key)
+                    self.db.set_kv("llm_hour_used", "0")
+                used_hour = int(self.db.get_kv("llm_hour_used", "0") or 0)
+            except Exception:
+                used_hour = 0
         cursor = 0
         processed = 0
         while processed < max_per and cursor < len(candidates):
             if self.stop_event.is_set():
+                break
+            if hour_cap and used_hour >= hour_cap:
+                log.info("本小时模型分析额度已用完（%d 条/小时），剩余 %d 条候选保留待下次分析",
+                         hour_cap, len(candidates) - cursor)
                 break
             if daily_budget > 0:
                 remaining_budget = daily_budget - used_today
@@ -425,8 +455,10 @@ class Scheduler(threading.Thread):
                     results, err = None, repr(e)
                 # 只要向模型发了请求就计入每日预算（成功/失败都算）
                 used_today += len(batch)
+                used_hour += len(batch)
                 try:
                     self.db.set_kv("llm_budget_used", str(used_today))
+                    self.db.set_kv("llm_hour_used", str(used_hour))
                 except Exception:
                     pass
                 if results is None:
@@ -527,6 +559,31 @@ class Scheduler(threading.Thread):
                         if policy.duplicate_candidate(res,previous):
                             dup_id = previous["id"]
                             break
+                    # 近 30 天语义去重：模型判断的 dup_of（必须是清单里的代表 id）+ 精选标题相似度兜底
+                    cand_recent = [r for r in (recent or []) if r.get("item_id") != item["id"]]
+                    valid_ids = set()
+                    for r in cand_recent:
+                        try:
+                            valid_ids.add(int(r.get("id")))
+                        except Exception:
+                            pass
+                    if not dup_id:
+                        try:
+                            cand = int(res.get("dup_of") or 0)
+                        except (TypeError, ValueError):
+                            cand = 0
+                        if res.get("analyzed_by") == "llm" and cand > 0 and cand in valid_ids:
+                            dup_id = cand
+                    if not dup_id and res.get("decision") == "DIGEST":
+                        try:
+                            match = rules.find_duplicate(title, category, level, cand_recent, source)
+                        except Exception:
+                            match = None
+                        if match:
+                            try:
+                                dup_id = int(match.get("id") or 0)
+                            except Exception:
+                                dup_id = 0
                 else:
                     # 语义去重：优先采用模型判断的 dup_of；模型没给或规则评分条目则用规则主题/标题相似度兜底
                     cand_recent = [r for r in recent if r.get("item_id") != item["id"]]
@@ -575,6 +632,7 @@ class Scheduler(threading.Thread):
                         "event": res.get("event") or {},
                         "evidence": res.get("evidence",""),
                         "source_version": res.get("source_version",""),
+                        "raw_level": int(res.get("raw_level") or 0),
                         "hot_topic": payload.get("hot_topic",""),
                         "hot_topic_id": payload.get("hot_topic_id",""),
                         "source_title": (((cfg.get("sources") or {}).get(item.get("source")) or {}).get("title")
@@ -727,16 +785,31 @@ class Scheduler(threading.Thread):
         v2 = policy.enabled(cfg)
         em=((cfg.get("notify") or {}).get("email") or {})
         separate_knowledge=bool(em.get("enabled") and em.get("knowledge_enabled",True) and em.get("smtp_host") and em.get("to") and em.get("password"))
-        recent = self.db.v2_brief_items(exclude_knowledge=separate_knowledge, since=since) if v2 else self.db.recent_alerts_since(since, min_level=threshold)
-        # 去重（按 item_id）
+        if v2:
+            # 只推还没通过邮件发过的新增待办提醒；紧急单独发过、或昨天简报已发过的不会重复出现
+            since48 = (now - timedelta(hours=48)).strftime("%Y-%m-%d %H:%M:%S")
+            recent = self.db.v2_brief_pending(since=since48, limit=16)
+        else:
+            recent = self.db.recent_alerts_since(since, min_level=threshold)
+        # 去重（按 item_id 与事件身份）
         seen = set()
+        seen_events = set()
         items = []
         for a in recent:
             if a["item_id"] in seen:
                 continue
             seen.add(a["item_id"])
+            if v2:
+                ekey = (a.get("event_key") or "").strip() or ("title:" + (a.get("title") or "")[:24])
+                if ekey in seen_events:
+                    continue
+                seen_events.add(ekey)
             items.append(a)
         items = items[:8]
+        if v2 and not items:
+            # 没有新的重要信息就不推送，也不写简报卡片；后台继续观察
+            log.info("每日简报：无新增重要信息，不发送（%s）", today)
+            return
         lines = ["【早安简报】%s" % today]
         lines.append("")
         # 今日天气
@@ -749,7 +822,7 @@ class Scheduler(threading.Thread):
         except Exception:
             pass
         if items:
-            lines.append("■ 过去 24 小时重要提醒（%d 条）" % len(items))
+            lines.append("■ %s（%d 条）" % ("新增待办提醒" if v2 else "过去 24 小时重要提醒", len(items)))
             for i, a in enumerate(items, 1):
                 lines.append("%d. [%d分·%s] %s" % (i, int(a["level"]), a["category"], a["title"]))
                 if a.get("why"):
@@ -848,33 +921,43 @@ class Scheduler(threading.Thread):
                 return
         except ValueError:
             pass
+        # 每日精选每天只发一封（到点后），不再白天凑批提前推；没有新内容或没有够格内容就不发
+        if not after_time or self.db.get_kv("knowledge_email_date")==today:
+            return
         limit=max(1,min(20,int(em.get("knowledge_limit",5))))
-        items=self.db.knowledge_for_email(limit=limit)
-        if not items:
+        candidates=self.db.knowledge_for_email(limit=80)
+        if not candidates:
+            self.db.set_kv("knowledge_email_date",today)
+            log.info("每日精选：无新的已核实精选内容，不发送（%s）",today)
+            return
+        sent_recent=self.db.recent_sent_digest(days=30)
+        picked=[]
+        for a in candidates:
+            try:
+                if rules.find_duplicate(str(a.get("title") or ""),str(a.get("category") or ""),
+                                        int(a.get("level") or 0),sent_recent,str(a.get("source") or "")):
+                    continue  # 与近 30 天已推精选是同一主题，不重复推
+            except Exception:
+                pass
+            if policy.digest_score(a) < policy.DIGEST_MIN_SCORE:
+                continue  # 与个人/家庭无关的泛资讯不推
+            picked.append(a)
+        picked.sort(key=lambda a:(-policy.digest_score(a),-int(a.get("id") or 0)))
+        picked=picked[:limit]
+        if not picked:
+            self.db.set_kv("knowledge_email_date",today)
+            log.info("每日精选：%d 条候选均未达到个人相关重要度门槛，不发送（%s）",len(candidates),today)
             return
         try:
-            batch=max(1,min(20,int(em.get("knowledge_batch") or 8)))
-            every=max(1,min(24,int(em.get("knowledge_interval_hours") or 3)))*3600
-            last=float(self.db.get_kv("knowledge_email_ts","0") or 0)
-        except (ValueError,TypeError):
-            batch, every, last = 8, 3*3600, 0.0
-        if time.time()-last < every:
-            return
-        # 白天凑够一批就提前发（不等到晚上）；每天定时点后（未发过）照常发一封。深夜不打扰。
-        in_day=8*60<=mins<(22*60+30)
-        batch_due=len(items)>=batch and in_day
-        daily_due=after_time and self.db.get_kv("knowledge_email_date")!=today
-        if not (batch_due or daily_due):
-            return
-        try:
-            ok,err,_=self.notifier.send_email_digest(items,cfg)
+            ok,err,_=self.notifier.send_email_digest(picked,cfg)
         except Exception as e:
             ok,err=False,repr(e)
         if ok:
-            self.db.mark_alerts_email_sent([a["id"] for a in items])
+            self.db.mark_alerts_email_sent([a["id"] for a in picked])
             self.db.set_kv("knowledge_email_date",today)
             self.db.set_kv("knowledge_email_ts",str(time.time()))
             self.db.set_kv("knowledge_email_retry","0")
+            log.info("每日精选已发送：%d 条（重要度最高 %d 分）",len(picked),policy.digest_score(picked[0]))
         else:
             self.db.set_kv("knowledge_email_retry",str(time.time()+600))
             log.warning("精选邮件发送失败：%s",str(err)[:200])
@@ -925,6 +1008,10 @@ class Scheduler(threading.Thread):
         if v2 and em.get("urgent_immediate",True):
             self._send_priority_email([a for a in self.db.alerts_for_email(0,v2=True)
                                        if policy.priority_email(a)],cfg)
+        if v2:
+            # 汇总模式：只即时发紧急的（85+ 分或明后两天截止）；其余待办提醒留给每天早上的早安简报统一推送，
+            # 不再每 4 小时发一封“重要信息”邮件，避免同一件事在简报/摘要/精选里重复出现。
+            return
         try:
             last_ts = float(self.db.get_kv("email_digest_last_ts", "0") or 0)
         except Exception:

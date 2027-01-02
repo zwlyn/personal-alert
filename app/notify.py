@@ -105,9 +105,9 @@ def format_email_digest(alerts, cfg, now=None):
         lines.append("")
     lines.append("-" * 42)
     if knowledge:
-        lines.append("仅在有新的精选信息时每天最多发送一封，无需逐条反馈。")
+        lines.append("每天最多一封（默认 18:00），只推送与个人/家庭相关且近期未推过的重要新信息；没有新内容时不发送。")
     elif v2:
-        lines.append("常规重点每 %d 小时汇总；临近办理/预约窗口及高风险预警可提前发送。" % hours)
+        lines.append("紧急/临近截止的事项会即时单独发送；其余新增待办提醒每天早安简报汇总一封，无新增则不发。")
     else:
         lines.append("本邮件由“家庭重要信息预警助手”自动发送：仅在有新的重点信息时，每 %d 小时汇总发送一次。" % hours)
     lines.append("在线看板：%s" % board)

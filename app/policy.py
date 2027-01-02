@@ -17,6 +17,9 @@ TRUSTED_DOMAINS = ("gov.cn", "edu.cn", "nmc.cn", "chinacdc.cn", "ruankao.org.cn"
                    "dqnews.com.cn", "dqnews.zjol.com.cn", "hzhr.com")
 # These sources can support verified knowledge digests, not actionable official instructions.
 KNOWLEDGE_DOMAINS = ("news.cn", "xinhuanet.com", "people.com.cn", "cctv.com", "chinanews.com.cn",
+                     "thepaper.cn", "yicai.com", "caixin.com", "36kr.com", "jiemian.com",
+                     "sina.com.cn", "163.com", "qq.com", "ifeng.com", "cnbeta.com",
+                     "freebuf.com", "anquanke.com", "secrss.com", "cnvd.org.cn",
                      "ithome.com", "sspai.com",
                      "openai.com", "anthropic.com", "deepseek.com", "qwenlm.github.io",
                      "huggingface.co", "github.com", "ai.google.dev", "blog.google",
@@ -29,6 +32,9 @@ SYSTEM_PROMPT = """你是个人与家庭生活情报助手，不是新闻编辑�
 DIGEST 精选宁缺毋滥，只收三类有实质新变化、且能说明对这一个家庭/用户具体用途的信息：① 对工作、技能、设备有实际影响的新事实（可用的新开源模型/工具、重要硬件或系统变更、已披露的安全漏洞与密钥风险、直接影响开发或个人使用的 AI/软件行业变化）；② 全国性政策、法规、公共服务的实质变化（教育、考试、医保社保、假期、补贴、育儿、医疗、公积金等），要说清具体影响；③ 与儿童、老人健康安全相关的权威新结论或官方提示。
 以下一律 IGNORE，不得给 DIGEST：概念机/渲染图/曝光/传闻/专利预测；小版本系统更新、Beta/测试版、主题/壁纸/启动器美化、单纯跑分或参数对比；普通新品上市、预售、开卖、降价促销（除非是用户设备的必要安全修复）；人物故事、航天员/太空生活、文化活动、影视综艺、游戏、体育赛事、猎奇案件；观点评论、行业综述、深度分析、早报转发和无新事实的二手转载。厂商自述、未上市、未验证的宣称不算实质新进展。每天真正值得看的通常不超过几条，拿不准就忽略或给 TRACK。
 关注确有新进展的 AI/开源软件、硬件、教育、科研、重大政策和社会变化，按照用户兴趣判断；仅有热度、围观或重复评论无价值。对技术声明说明事实与厂商自述，不把营销或预印本结论当已验证效果。
+个人与家庭数字安全是重点：手机/电脑系统安全更新与高危漏洞、恶意 App/木马、电信网络诈骗与反诈预警（冒充客服/公检法/退税补贴/刷单/AI 换脸）、个人信息泄露、账号与密码安全、路由器/摄像头/儿童手表/智能家居/车机 OTA 与产品召回。核实原文后：官方可立即办理的安全更新、召回、预警可给 ALERT/NOTICE；已披露漏洞、诈骗新手法、安全提示给 DIGEST。
+热门线索：有 hot_topic 时热度本身不加分；原文核实确为同一事件、且对个人/家庭重要（安全、诈骗、健康、政策、本地民生等）才可给 DIGEST/NOTICE，泛泛围观、概念曝光、娱乐八卦一律 IGNORE。
+输入会给出【最近 30 天已推送过的代表信息】清单（含 ref_id）。若新信息与清单中某条是同一件事/同一主题的重复报道或重复提示（同一政策、同一漏洞、同一诈骗手法、同一轮天气、同一考试/招聘的重复信息），把 dup_of 填为该条 ref_id；不同场次、不同单位、不同地区或明显升级（如黄色→橙色预警）不算重复，填 null。
 用户也明确希望收到全国乃至国际范围内对它有帮助的重要信息：确有新进展的 AI 大模型与开源工具、电脑硬件与软件更新、教育与考试政策、医疗健康与用药/疫苗进展、育儿与儿童安全、就业与社保政策、重大法规与公共服务变化，以及可能影响国内生活的国际重大事件。即使事件发生在全国或国外，只要有具体新事实、并与这个家庭的工作、育儿、健康、出行、设备使用或长期规划有明确联系，就按其实际用途给出 DIGEST（认知价值、无需行动）或 TRACK（值得持续关注）；来自政府官网、属于可办理可执行的全国性新规，可按 NOTICE。娱乐八卦、明星、体育赛事比分、猎奇案件、泛泛的国际冲突评论和无新事实的转载 IGNORE。此类认知类 DIGEST 的 event.region 填“不限地域”，event.kind 填科技进展/政策变化/健康研究/行业动态等，event.subject 填具体产品、机构或文件名称，event.period 填版本号或明确发布日期。
 主动关注本地地铁/铁路试乘抢票、限量预约、亲子活动、节假日活动、免费开放、博物馆、公园、适龄体验、便民福利。
 本地地铁/市域铁路、医院、场馆、公园等重大公共设施的开通、首日运营、免费试乘或开放，即使不需要抢票，也是家庭直接受益的本地大事，应按 NOTICE 告知（日期、站点、票价、首末班等须有原文依据）；不要因为“无需行动”就降为 DIGEST/IGNORE。
@@ -48,15 +54,16 @@ VERIFY：缺少原文、时间、地域、适用条件或可信证据；IGNORE�
 evidence 必须是输入标题或原文中逐字出现、支持决策的一小段摘录；只有标题不能证明一般活动的报名方式或资格。
 event 是事件身份，不是主题：kind 为事件类型，subject 为具体活动/单位/项目原文中的实体名称，region 为实际覆盖地，period 为具体场次、日期区间或批次；相同事件的重复报道必须用相同字段；不同场次、单位、地点、时期不能合并。仅不受地域限制的认知类DIGEST可将region填为“不限地域”；其他必须引用原文地点。科技事件period使用实际型号版本或明确发布日期。phase 为报名/开票/开始/升级/等实际阶段；severity 为官方风险等级（0-4）。deadline、start 是 ISO 日期，仅在证据明确时提取，否则空。
 不必生成行动建议；只有明确如何参加/办理时才写，不能把普通科普包装成待办。ALERT/NOTICE 的 action_evidence 必须逐字摘录原文中的处理或参与依据。严禁基于新闻热度给出重要性。
-输出一个 JSON 对象，逐条返回原始 id：
-{{"items":[{{"id":"原始id","decision":"NOTICE","category":"本地民生","title":"简短准确标题","why":"与家庭相关的具体利益","actions":[],"relevant":true,"valid":true,"evidence":"原文逐字摘录","action_evidence":"原文办理或参与依据","topic_match":true,"event":{{"kind":"家庭体验","subject":"具体项目名","region":"实际地区","period":"具体场次或日期","phase":"预约","severity":0,"start":"","deadline":""}}}}]}}
+输出一个 JSON 对象，逐条返回原始 id，每条都必须带 dup_of（重复时填清单中的 ref_id 整数，否则 null）：
+{{"items":[{{"id":"原始id","decision":"NOTICE","category":"本地民生","title":"简短准确标题","why":"与家庭相关的具体利益","actions":[],"relevant":true,"valid":true,"evidence":"原文逐字摘录","action_evidence":"原文办理或参与依据","topic_match":true,"event":{{"kind":"家庭体验","subject":"具体项目名","region":"实际地区","period":"具体场次或日期","phase":"预约","severity":0,"start":"","deadline":""}},"dup_of":null}}]}}
 """
 
 
 _DIGEST_NOISE_RE = re.compile(
     r"(曝光|渲染图|概念机|概念设计|概念版|专利|商标|传闻|爆料|抢先看|开箱|图赏|图集|壁纸|主题包|启动器|Launcher|"
-    r"\bBeta\b|测试版|公测|内测|跑分|降价|促销|到手价|预售|开售|上市|新品发布|航天员|太空|动画|电影|电视剧|"
-    r"综艺|明星|演唱会|游戏|赛事|比分|夺冠|深度分析|观点|专栏|评论|漫谈|随笔)", re.I)
+    r"\bBeta\b|测试版|公测|内测|跑分|降价|促销|到手价|预售|开售|上市|新品发布|航天员|航天|太空|动画|电影|电视剧|"
+    r"综艺|明星|演唱会|新歌|专辑|公版|票房|销量|财报|股价|市值|融资|游客|升旗|非遗|文物|考古|"
+    r"游戏|赛事|比分|夺冠|深度分析|观点|专栏|评论|漫谈|随笔)", re.I)
 _DIGEST_KEEP_RE = re.compile(
     r"(漏洞|安全|密钥|开源|大模型|人工智能|政策|条例|意见|规划|方案|通知|医保|社保|疫苗|教育|考试|国补|补贴|"
     r"公积金|法规|标准|国标|育儿|儿童|学生|养老)", re.I)
@@ -68,6 +75,58 @@ def digest_is_noise(item):
     if not title or not _DIGEST_NOISE_RE.search(title):
         return False
     return not _DIGEST_KEEP_RE.search(title)
+
+
+# 精选（DIGEST）推送门槛：只把与这个家庭/个人直接相关的东西排进每日精选，
+# 热门线索只有在确实重要时才加权；安全/反诈/手机与账号/健康/政策/教育/本地生活优先。
+_DIGEST_FOCUS = (
+    (re.compile(r"(诈骗|反诈|骗局|钓鱼|冒充|盗刷|盗号|黑产|洗钱|套现)"), 24),
+    (re.compile(r"(漏洞|安全更新|安全补丁|补丁|恶意|木马|病毒|勒索|后门|入侵|攻击|泄露|隐私|账号|密码|越权|劫持|固件)"), 20),
+    (re.compile(r"(手机|安卓|Android|iOS|iPhone|鸿蒙|HarmonyOS|Windows|macOS|Linux|浏览器|Chrome|路由器|Wi-?Fi|摄像头|儿童手表|电话手表|智能家居|车机|OTA|召回|充电宝)"), 14),
+    (re.compile(r"(医保|社保|养老|长护险|公积金|个税|退税|补贴|国补|以旧换新|消费券|生育|育儿|教育|幼儿园|学校|考试|软考|招聘|教师|教材|放假|寒假|暑假|调休)"), 14),
+    (re.compile(r"(疫苗|流感|手足口|诺如|新冠|支原体|医院|儿科|门诊|停诊|用药|药品|食品安全|中毒|疾控|卫健委|传染病)"), 16),
+    (re.compile(r"(新规|条例|法规|政策|施行|实施|国家标准|国标|强制性|管理办法|指导意见)"), 10),
+    (re.compile(r"(寒潮|暴雨|台风|高温|暴雪|大风|道路结冰|预警)"), 10),
+    (re.compile(r"(铁路|地铁|市域铁路|公交|12306|停水|停电|停气|燃气|交通管制|封道|高速)"), 8),
+    (re.compile(r"(AI|人工智能|大模型|开源|软件|工具|开发|编程|GPU|芯片)"), 6),
+)
+_DIGEST_LOCAL_RE = re.compile(r"(德清|湖州|浙江)")
+DIGEST_MIN_SCORE = 14
+
+
+def digest_score(alert):
+    """精选邮件的个人相关重要度分（0~100+）：热门核验 + 安全/健康/政策/教育/本地关键词 + 模型原始分。"""
+    if not isinstance(alert, dict):
+        return 0
+    extra = alert.get("extra") or {}
+    if isinstance(extra, str):
+        try:
+            extra = json.loads(extra)
+        except Exception:
+            extra = {}
+    if not isinstance(extra, dict):
+        extra = {}
+    text = " ".join(str(x or "") for x in (alert.get("title"), alert.get("why"), alert.get("category")))
+    score = 0
+    if extra.get("hot_topic") or alert.get("source") == "hot_verify":
+        score += 22
+    for pat, weight in _DIGEST_FOCUS:
+        if pat.search(text):
+            score += weight
+    if _DIGEST_LOCAL_RE.search(text):
+        score += 6
+    title = str(alert.get("title") or "")
+    if title and _DIGEST_NOISE_RE.search(title) and not _DIGEST_KEEP_RE.search(title):
+        score -= 25
+    try:
+        raw_level = int(extra.get("raw_level") or 0)
+    except (TypeError, ValueError):
+        raw_level = 0
+    if raw_level >= 70:
+        score += 8
+    elif raw_level >= 60:
+        score += 4
+    return score
 
 
 def enabled(cfg):
@@ -234,9 +293,16 @@ def rule_result(item, base, cfg, today=None):
             return _result(base, "IGNORE", reason="预报日期已过去")
         # Ordinary snapshots belong on the latest-weather dashboard; only forecasts that
         # reach the rule threshold (e.g. -4C icy roads) become a repeatable reminder.
+        # 同一周内同类型天气只提醒一次（按天气主题 + ISO 周作为事件身份），
+        # 更冷的升级（severity 变化）仍会再次提醒，避免每天重复推“德清天气提醒”。
         rule_level = int(item.get("rule_level") or 0)
-        event = dict(kind="天气预报", subject="德清天气", region="德清",
-                     period=str(event_date or today), phase="预报")
+        topic_cn = {"weather_cold": "低温冰冻", "weather_rain": "降雨",
+                    "weather_heat": "高温", "weather_wind": "大风雾霾"}.get(
+            rules.weather_topic_key(str(item.get("title") or "") + " " + str(item.get("summary") or "")), "天气")
+        ref_date = event_date or today
+        iso = ref_date.isocalendar()
+        event = dict(kind="天气预报", subject="德清" + topic_cn, region="德清",
+                     period="%d-W%02d" % (iso[0], iso[1]), phase="预报")
         if rule_level >= 60:
             event["severity"] = 3 if rule_level >= 85 else (2 if rule_level >= 75 else 1)
             out = _result(base, "NOTICE",
@@ -272,6 +338,14 @@ def model_result(item, raw, base, cfg, today=None):
     today=today or date.today()
     if item.get("source") in STRUCTURED_SOURCES:
         return rule_result(item, base, cfg, today)
+    try:
+        model_dup = int(base.get("dup_of") or 0)
+    except (TypeError, ValueError):
+        model_dup = 0
+    try:
+        raw_level = int(base.get("level") or 0)
+    except (TypeError, ValueError):
+        raw_level = 0
     decision = str(raw.get("decision") or "").upper()
     if decision not in DECISIONS:
         return _result(base,"VERIFY",reason="模型缺少有效决策字段")
@@ -340,6 +414,8 @@ def model_result(item, raw, base, cfg, today=None):
     if decision not in PUSH and (len(_norm(action_evidence)) < 6 or not _quote_supported(action_evidence, article)):
         actions=[]
     result = _result(base,decision,event=event,key=key,evidence=evidence,actions=actions)
+    result["dup_of"] = model_dup
+    result["raw_level"] = raw_level
     result["source_version"] = _hash(article)
     return result
 
