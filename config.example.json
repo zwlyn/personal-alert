@@ -195,10 +195,14 @@
       "digest_mode": true,
       "digest_hours": 4,
       "min_level": 60,
-      "knowledge_enabled": true,
+      "knowledge_enabled": false,
       "knowledge_time": "18:00",
       "knowledge_limit": 5,
-      "urgent_immediate": true
+      "urgent_immediate": true,
+      "feedback_enabled": true,
+      "imap_host": "imap.qq.com",
+      "imap_port": 993,
+      "brief_digest_limit": 3
     }
   },
   "web": {

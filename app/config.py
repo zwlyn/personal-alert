@@ -190,6 +190,9 @@ DEFAULT_CONFIG = {
             "min_level": 60,
             "knowledge_enabled": True, "knowledge_time": "18:00", "knowledge_limit": 5,
             "urgent_immediate": True,
+            # 邮件回复评价闭环（IMAP 读取回复）与早安简报合并重要事项
+            "feedback_enabled": True, "imap_host": "", "imap_port": 993,
+            "brief_digest_limit": 3,
         },
     },
     "web": {"host": "127.0.0.1", "port": 8765, "open_browser": True},
@@ -309,6 +312,16 @@ def _normalize(cfg):
     em["digest_mode"] = bool(em.get("digest_mode", True))
     em["knowledge_enabled"] = bool(em.get("knowledge_enabled",True))
     em["urgent_immediate"] = bool(em.get("urgent_immediate",True))
+    em["feedback_enabled"] = bool(em.get("feedback_enabled", True))
+    em["imap_host"] = str(em.get("imap_host") or "").strip()
+    try:
+        em["imap_port"] = max(1, min(65535, int(em.get("imap_port") or 993)))
+    except (TypeError, ValueError):
+        em["imap_port"] = 993
+    try:
+        em["brief_digest_limit"] = max(0, min(5, int(em.get("brief_digest_limit", 3))))
+    except (TypeError, ValueError):
+        em["brief_digest_limit"] = 3
     try:
         em["knowledge_limit"]=max(1,min(20,int(em.get("knowledge_limit",5))))
     except (ValueError,TypeError):

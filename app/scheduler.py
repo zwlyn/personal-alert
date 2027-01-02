@@ -5,7 +5,7 @@ import threading
 import time
 from datetime import date, datetime, timedelta
 
-from . import llm, rules, sources, policy, article, radar
+from . import llm, rules, sources, policy, article, radar, feedback
 from .db import now_str
 
 log = logging.getLogger("alert.scheduler")
@@ -63,6 +63,7 @@ class Scheduler(threading.Thread):
         self._llm_fail_at = 0.0
         self.last_run_summary = {}
         self._last_radar_run = 0.0
+        self._last_feedback_poll = 0.0
         # 重启后从数据库恢复“最近一次模型分析成功时间/错误”，看板可显示历史状态
         try:
             self.llm_last_ok_at = self.db.get_kv("llm_last_ok_at", "") or ""
@@ -156,6 +157,7 @@ class Scheduler(threading.Thread):
             self.check_daily_brief(cfg)
             self.check_email_digest(cfg)
             self.check_knowledge_email(cfg)
+            self.check_email_feedback(cfg)
             # Radar is lower priority than ordinary official alerts and email delivery.
             if radar.enabled(cfg) and self._llm_ready(cfg) and not self._analyze_paused(cfg):
                 if time.time()-self._last_radar_run >= radar.bounded(cfg,"run_minutes",2,120)*60:
@@ -449,8 +451,16 @@ class Scheduler(threading.Thread):
                 enriched = [self._enrich(it, cfg) for it in batch]
                 t0 = time.time()
                 try:
-                    # 把近 30 天已提醒过的代表主题一起给模型，用于判断 dup_of（语义重复）
-                    results, err = llm.analyze_batch(cfg, enriched, fallbacks, recent=list(recent))
+                    # 把近 30 天已提醒过的代表主题 + 用户邮件评价反馈一起给模型
+                    llm_cfg = cfg
+                    try:
+                        fb_text = feedback.prompt_text(self.db)
+                        if fb_text:
+                            llm_cfg = dict(cfg)
+                            llm_cfg["_feedback_text"] = fb_text
+                    except Exception:
+                        llm_cfg = cfg
+                    results, err = llm.analyze_batch(llm_cfg, enriched, fallbacks, recent=list(recent))
                 except Exception as e:
                     results, err = None, repr(e)
                 # 只要向模型发了请求就计入每日预算（成功/失败都算）
@@ -806,6 +816,39 @@ class Scheduler(threading.Thread):
                 seen_events.add(ekey)
             items.append(a)
         items = items[:8]
+        if v2:
+            # 用户只要“需要行动的 + 非常重要的”：把个人相关度很高的 DIGEST（安全/反诈/高危漏洞/健康/重大政策）
+            # 合并进同一封早安简报，不再单独发“认知提升/每日精选”邮件
+            try:
+                min_score = int(em.get("brief_digest_min_score", policy.DIGEST_BRIEF_MIN_SCORE))
+            except (TypeError, ValueError):
+                min_score = policy.DIGEST_BRIEF_MIN_SCORE
+            try:
+                dig_limit = max(0, min(5, int(em.get("brief_digest_limit", 3))))
+            except (TypeError, ValueError):
+                dig_limit = 3
+            dig_picked = []
+            if dig_limit and len(items) < 8:
+                try:
+                    sent_recent = self.db.recent_sent_digest(days=30)
+                except Exception:
+                    sent_recent = []
+                for a in self.db.knowledge_for_email(limit=60):
+                    if len(dig_picked) >= dig_limit or len(items) + len(dig_picked) >= 8:
+                        break
+                    if a.get("item_id") in seen:
+                        continue
+                    if policy.digest_score(a) < min_score:
+                        continue
+                    try:
+                        if rules.find_duplicate(str(a.get("title") or ""), str(a.get("category") or ""),
+                                                int(a.get("level") or 0), sent_recent, str(a.get("source") or "")):
+                            continue
+                    except Exception:
+                        pass
+                    dig_picked.append(a)
+                    seen.add(a.get("item_id"))
+                items = items + dig_picked
         if v2 and not items:
             # 没有新的重要信息就不推送，也不写简报卡片；后台继续观察
             log.info("每日简报：无新增重要信息，不发送（%s）", today)
@@ -822,9 +865,13 @@ class Scheduler(threading.Thread):
         except Exception:
             pass
         if items:
-            lines.append("■ %s（%d 条）" % ("新增待办提醒" if v2 else "过去 24 小时重要提醒", len(items)))
+            lines.append("■ %s（%d 条）" % ("需要行动 / 非常重要" if v2 else "过去 24 小时重要提醒", len(items)))
             for i, a in enumerate(items, 1):
-                lines.append("%d. [%d分·%s] %s" % (i, int(a["level"]), a["category"], a["title"]))
+                lab = {"ALERT": "非常重要", "NOTICE": "需要行动", "DIGEST": "非常重要"}.get(a.get("decision"), "") if v2 else ""
+                if lab:
+                    lines.append("%d. [%s·%s] %s" % (i, lab, a.get("category") or "综合", a["title"]))
+                else:
+                    lines.append("%d. [%d分·%s] %s" % (i, int(a["level"]), a["category"], a["title"]))
                 if a.get("why"):
                     lines.append("   原因：" + a["why"][:160])
                 acts = a.get("actions") or []
@@ -858,12 +905,26 @@ class Scheduler(threading.Thread):
         pending = self.db.alerts_to_notify(threshold, v2=v2)
         if pending:
             lines.append("（另有 %d 条未读提醒，请打开看板查看）" % len(pending))
+        if v2 and items:
+            lines.append("")
+            lines.append("-" * 42)
+            lines.append("【回复本邮件即可评价】直接回复，按编号写一行即可（可写多条），例如：")
+            lines.append("  1 有用    2 没用    3 重复")
+            lines.append("含义：有用=值得推；没用=不关心/无意义；重复=已经看过。评价会用于后续筛选。")
         body = "\n".join(lines)
         title = "早安简报 %s：%d 条重要提醒" % (today, len(items))
 
         # 推送到各通知渠道
         delivery = self.notifier.dispatch(title, body, level=55, ref="brief:" + today, cfg=cfg, source="daily_brief",
                                           force_email=True)  # 早安简报固定每天一封邮件，不受 digest_mode 抑制
+        # 记录本次邮件编号与条目的对应关系，用户回复邮件即可按编号评价
+        try:
+            email_res = delivery.get("email") if isinstance(delivery, dict) else None
+            mid = email_res.get("message_id") if isinstance(email_res, dict) else ""
+            if mid and items:
+                self.db.add_email_map(mid, items, kind="brief", subject=title)
+        except Exception:
+            log.exception("简报邮件编号映射写入失败")
         # 写入看板（一条简报卡片）
         try:
             self.db.save_alert({
@@ -1047,6 +1108,22 @@ class Scheduler(threading.Thread):
             log.warning("邮件摘要发送失败：%s", str(err)[:300])
 
     # ------------------------------------------------------------------
+    # 邮件回复评价闭环：读取用户回复 → 反馈落库 → 影响后续筛选
+    # ------------------------------------------------------------------
+    def check_email_feedback(self, cfg=None):
+        cfg = cfg or self.cfg.plain()
+        now_ts = time.time()
+        if (now_ts - self._last_feedback_poll) < 180:
+            return
+        self._last_feedback_poll = now_ts
+        try:
+            n = feedback.check_replies_safe(cfg, self.db)
+            if n:
+                log.info("邮件评价：已记录 %d 条用户反馈，后续筛选会参考", n)
+        except Exception:
+            log.exception("邮件评价轮询失败")
+
+    # ------------------------------------------------------------------
     # 清理与状态
     # ------------------------------------------------------------------
     def maintenance(self, cfg):
@@ -1102,4 +1179,5 @@ class Scheduler(threading.Thread):
             "next_sources": nxt[:4],
             "source_status": self.db.list_sources(),
             "counts": self.db.counts(),
+            "feedback": self.db.feedback_counts(),
         }

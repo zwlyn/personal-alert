@@ -74,12 +74,16 @@ def build_system_prompt(cfg):
     max_age = max(1, min(365, max_age))
     today = date.today()
     if policy.enabled(cfg):
-        return policy.SYSTEM_PROMPT.format(location=p.get("location") or "浙江省湖州市德清县",
+        prompt = policy.SYSTEM_PROMPT.format(location=p.get("location") or "浙江省湖州市德清县",
             family=_family_text(p), car="有车" if p.get("has_car", True) else "无车",
             concerns="；".join(str(x) for x in concerns + (
                 ((cfg.get("policy") or {}).get("hot_radar") or {}).get("interests") or []
             )), today=today.isoformat(),
             min_date=(today-timedelta(days=max_age)).isoformat())
+        feedback_text = str(cfg.get("_feedback_text") or "").strip()
+        if feedback_text:
+            prompt += "\n\n" + feedback_text
+        return prompt
     return SYSTEM_PROMPT.format(
         location=p.get("location") or "浙江省湖州市德清县",
         family=_family_text(p),

@@ -2,6 +2,7 @@
 """SQLite 持久化：采集条目、预警记录、日历事件、通知日志、数据源状态、键值。"""
 import json
 import os
+import re
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -125,6 +126,30 @@ CREATE TABLE IF NOT EXISTS runs (
     alerts_new INTEGER DEFAULT 0,
     llm_ok INTEGER DEFAULT 0,
     note TEXT
+);
+
+-- 邮件回复评价：用户直接回复提醒邮件给出的“有用/没用/重复”反馈
+CREATE TABLE IF NOT EXISTS feedback (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    alert_id INTEGER DEFAULT 0,
+    item_id TEXT DEFAULT '',
+    title TEXT DEFAULT '',
+    verdict INTEGER NOT NULL DEFAULT 0,
+    label TEXT DEFAULT '',
+    raw TEXT DEFAULT '',
+    message_id TEXT DEFAULT '',
+    created_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_feedback_created ON feedback(created_at);
+
+-- 发出的邮件与条目编号的对应关系（Message-ID -> 条目 id 列表），用于解析回复评价
+CREATE TABLE IF NOT EXISTS email_maps (
+    message_id TEXT PRIMARY KEY,
+    kind TEXT DEFAULT '',
+    subject TEXT DEFAULT '',
+    alert_ids TEXT DEFAULT '[]',
+    titles TEXT DEFAULT '[]',
+    created_at TEXT
 );
 """
 
@@ -614,6 +639,99 @@ class DB:
 
     def mark_all_alerts_email_sent(self):
         self._x("UPDATE alerts SET email_sent=1 WHERE email_sent=0")
+
+    # ---------- 邮件回复评价闭环 ----------
+    def add_email_map(self, message_id, alerts, kind="", subject=""):
+        """记录一封已发邮件里每个编号对应的 alert id（按发出顺序，1 开始）。"""
+        if not message_id:
+            return
+        ids, titles = [], []
+        for a in alerts or []:
+            if not isinstance(a, dict) or not a.get("id"):
+                continue
+            ids.append(int(a["id"]))
+            titles.append(str(a.get("title") or "")[:160])
+        self._x(
+            "INSERT OR REPLACE INTO email_maps(message_id,kind,subject,alert_ids,titles,created_at) "
+            "VALUES(?,?,?,?,?,?)",
+            (str(message_id), str(kind or ""), str(subject or "")[:200],
+             json.dumps(ids), json.dumps(titles, ensure_ascii=False), now_str()),
+        )
+
+    def get_email_map(self, message_id):
+        rows = self._q("SELECT * FROM email_maps WHERE message_id=?", (str(message_id or ""),))
+        return self._email_map_row(rows[0]) if rows else None
+
+    @staticmethod
+    def _email_map_row(r):
+        try:
+            ids = json.loads(r.get("alert_ids") or "[]")
+        except Exception:
+            ids = []
+        try:
+            titles = json.loads(r.get("titles") or "[]")
+        except Exception:
+            titles = []
+        out = dict(r)
+        out["alert_ids"] = [int(x) for x in ids if str(x).isdigit()]
+        out["titles"] = titles
+        return out
+
+    @staticmethod
+    def _norm_subject(subject):
+        s = str(subject or "").strip()
+        for _ in range(4):
+            s2 = re.sub(r"^(re|fw|fwd|回复|答复|转发)\s*[:：]\s*", "", s, flags=re.I).strip()
+            if s2 == s:
+                break
+            s = s2
+        return s
+
+    def email_map_for_reply(self, message_ids, subject="", days=14):
+        """按 In-Reply-To/References 精确匹配；找不到时用主题（去 Re: 前缀）+ 时间窗口兜底。"""
+        for mid in message_ids or []:
+            if not mid:
+                continue
+            m = self.get_email_map(mid)
+            if m:
+                return m
+        cutoff = (datetime.now() - timedelta(days=int(days))).strftime("%Y-%m-%d %H:%M:%S")
+        rows = self._q(
+            "SELECT * FROM email_maps WHERE created_at>=? ORDER BY created_at DESC, rowid DESC LIMIT 40",
+            (cutoff,))
+        want = self._norm_subject(subject)
+        if want:
+            for r in rows:
+                if self._norm_subject(r.get("subject")) == want:
+                    return self._email_map_row(r)
+        return None
+
+    def add_feedback(self, alert_id=0, item_id="", title="", verdict=0, label="", raw="", message_id=""):
+        self._x(
+            "INSERT INTO feedback(alert_id,item_id,title,verdict,label,raw,message_id,created_at) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            (int(alert_id or 0), str(item_id or ""), str(title or "")[:200],
+             int(verdict or 0), str(label or "")[:40], str(raw or "")[:2000],
+             str(message_id or ""), now_str()),
+        )
+
+    def list_feedback(self, limit=60, verdict=None):
+        if verdict is None:
+            rows = self._q("SELECT * FROM feedback ORDER BY id DESC LIMIT ?", (int(limit),))
+        else:
+            rows = self._q("SELECT * FROM feedback WHERE verdict=? ORDER BY id DESC LIMIT ?",
+                           (int(verdict), int(limit)))
+        return rows
+
+    def feedback_counts(self):
+        rows = self._q("SELECT verdict, COUNT(*) AS c FROM feedback GROUP BY verdict")
+        out = {"positive": 0, "negative": 0}
+        for r in rows:
+            if int(r.get("verdict") or 0) > 0:
+                out["positive"] = int(r["c"])
+            elif int(r.get("verdict") or 0) < 0:
+                out["negative"] = int(r["c"])
+        return out
 
     def recent_alerts_since(self, since_str, min_level=0):
         return [self._row_alert(r) for r in self._q(

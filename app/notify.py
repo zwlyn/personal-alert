@@ -9,7 +9,7 @@ import sys
 import time
 from email.header import Header
 from email.mime.text import MIMEText
-from email.utils import formataddr
+from email.utils import formataddr, make_msgid
 from urllib.parse import urlencode
 
 from . import http_client as http
@@ -76,7 +76,7 @@ def format_email_digest(alerts, cfg, now=None):
         "",
     ]
     for i, a in enumerate(alerts, 1):
-        label={"ALERT":"重要事项","NOTICE":"机会提醒","DIGEST":"值得了解"}.get(a.get("decision"))
+        label={"ALERT":"非常重要","NOTICE":"需要行动","DIGEST":"重要提醒"}.get(a.get("decision"))
         if label:
             lines.append("%d. [%s·%s] %s" % (i,label,a.get("category") or "综合",a.get("title") or ""))
         else:
@@ -104,10 +104,13 @@ def format_email_digest(alerts, cfg, now=None):
         lines.append(meta)
         lines.append("")
     lines.append("-" * 42)
+    lines.append("【回复本邮件即可评价】直接回复，按编号写一行即可（可写多条），例如：")
+    lines.append("  1 有用    2 没用    3 重复")
+    lines.append("含义：有用=值得推；没用=不关心/无意义；重复=已经看过。评价会用于后续筛选，减少推送您不需要的内容。")
     if knowledge:
         lines.append("每天最多一封（默认 18:00），只推送与个人/家庭相关且近期未推过的重要新信息；没有新内容时不发送。")
     elif v2:
-        lines.append("紧急/临近截止的事项会即时单独发送；其余新增待办提醒每天早安简报汇总一封，无新增则不发。")
+        lines.append("紧急/临近截止的事项会即时单独发送；其余需要行动和非常重要的事项每天早安简报合并一封，无新增则不发。")
     else:
         lines.append("本邮件由“家庭重要信息预警助手”自动发送：仅在有新的重点信息时，每 %d 小时汇总发送一次。" % hours)
     lines.append("在线看板：%s" % board)
@@ -139,12 +142,18 @@ class Notifier:
         return self.dispatch(title, body, level=70, ref="test", cfg=cfg, source="test", url="",
                              force_email=True)
 
-    def send_email_digest(self, alerts, cfg=None):
+    def send_email_digest(self, alerts, cfg=None, kind="digest"):
         """发送一封“新增重点信息”汇总邮件。返回 (ok, error, subject)。"""
         cfg = cfg or self.cfg_getter()
         em = ((cfg.get("notify") or {}).get("email")) or {}
         title, body = format_email_digest(alerts, cfg)
-        ok, err = self._email(em, title, body)
+        msg_id = make_msgid(domain="personal-alert.local")
+        ok, err = self._email(em, title, body, message_id=msg_id)
+        if ok:
+            try:
+                self.db.add_email_map(msg_id, alerts, kind=kind, subject=title)
+            except Exception:
+                log.exception("邮件编号映射写入失败")
         self._log("email_digest", title, body, ok, err, "digest:%d" % len(alerts))
         return ok, err, title
 
@@ -175,8 +184,9 @@ class Notifier:
         # 测试通知等显式 force_email=True 时立即发送。
         if want("email") and em.get("enabled") and em.get("smtp_host") and em.get("to") and \
                 (force_email or not em.get("digest_mode", True)):
-            ok, err = self._email(em, title, body)
-            results["email"] = {"ok": ok, "error": err}
+            msg_id = make_msgid(domain="personal-alert.local")
+            ok, err = self._email(em, title, body, message_id=msg_id)
+            results["email"] = {"ok": ok, "error": err, "message_id": msg_id}
             self._log("email", title, body, ok, err, ref)
 
         return results
@@ -238,7 +248,7 @@ class Notifier:
         except Exception as e:
             return False, repr(e)
 
-    def _email(self, em, title, body):
+    def _email(self, em, title, body, message_id=None):
         try:
             host = em["smtp_host"].strip()
             port = int(em.get("smtp_port") or 465)
@@ -251,6 +261,12 @@ class Notifier:
             msg["Subject"] = Header((title or "重要提醒")[:120], "utf-8")
             msg["From"] = formataddr((str(Header("家庭信息预警", "utf-8")), username or "alert@localhost"))
             msg["To"] = ", ".join(to_list)
+            # 标记为系统提醒邮件，邮件回复轮询会自动跳过它本身，避免把发出去的提醒当成用户回复
+            msg["X-Personal-Alert"] = "1"
+            if message_id:
+                msg["Message-ID"] = message_id
+                if username and "@" in username:
+                    msg["Reply-To"] = username
             timeout = 20
             if em.get("use_ssl", True):
                 server = smtplib.SMTP_SSL(host, port, timeout=timeout)
